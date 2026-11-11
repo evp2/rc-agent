@@ -1,3 +1,7 @@
+import { openAsBlob } from "node:fs";
+
+import type { EngineKind } from "../engine/types";
+import { hostIdentity } from "../host";
 import type { ProviderConfig } from "../provider";
 import { CONNECTOR_VERSION } from "../version";
 
@@ -46,7 +50,8 @@ export type EventType =
   | "background_task_settled"
   | "background_tasks_changed"
   | "usage"
-  | "image";
+  | "image"
+  | "archived_file";
 
 /** How a Background task ended. `interrupted` is the connector's own outcome for a task a process restart killed, not one the SDK reports. */
 export type TaskStatus = "completed" | "failed" | "stopped" | "interrupted";
@@ -98,6 +103,12 @@ export interface EventInput {
   content_type?: string;
   /** On an `image` event: what the Engine wants the human to look at, if it said. */
   caption?: string;
+  /** On an `archived_file` event: the id the relay minted when it signed the upload. */
+  file_id?: string;
+  /** On an `archived_file` event: the file's own name, without its directory. */
+  filename?: string;
+  /** On an `archived_file` event: the file's size in bytes. */
+  byte_length?: number;
 }
 
 /** A presigned S3 POST for one Image, as the relay hands it back: where to send it, and the form fields its policy was signed over. */
@@ -107,9 +118,18 @@ export interface ImageUpload {
   fields: Record<string, string>;
 }
 
+/** A presigned S3 POST for one Archived file, shaped like {@link ImageUpload}. */
+export interface FileUpload {
+  fileId: string;
+  url: string;
+  fields: Record<string, string>;
+}
+
 export interface CreateSessionInput {
   permissionMode: string;
   providerType: ProviderConfig["type"];
+  /** Absent for connectors that predate the field; the relay infers the Engine from the provider. */
+  engine?: EngineKind;
   providerModel?: string;
   providerRegion?: string;
   projectDir: string;
@@ -150,6 +170,9 @@ function boundedFetch(
 /** An Image can be up to 10MB, so its upload gets far longer than a JSON call to finish. */
 const IMAGE_UPLOAD_TIMEOUT_MS = 120_000;
 
+/** Long enough for an Archived file's 500MB cap over a slow home uplink. */
+const FILE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
+
 /**
  * Thin fetch wrapper around the relay's JSON API. One instance per connector
  * process -- created via `RelayClient.create()`, which also registers the
@@ -188,6 +211,7 @@ export class RelayClient {
     staticUrl: string | undefined;
     controlUrl: string | undefined;
   }> {
+    const host = hostIdentity();
     const res = await boundedFetch(
       `${relayBaseUrl}/sessions`,
       {
@@ -199,9 +223,12 @@ export class RelayClient {
         body: JSON.stringify({
           permission_mode: input.permissionMode,
           provider_type: input.providerType,
+          engine: input.engine,
           provider_model: input.providerModel,
           provider_region: input.providerRegion,
           project_dir: input.projectDir,
+          host_id: host.hostId,
+          host_name: host.hostName,
         }),
       },
       requestTimeoutMs,
@@ -241,6 +268,9 @@ export class RelayClient {
    * status probe is what distinguishes a
    * session that is still good from one that has ended or aged out, so callers
    * can fall back to {@link RelayClient.create} on {@link SessionEndedError}.
+   *
+   * Also reports this machine's Host, the only way a session created before
+   * Connectors sent one can gain it.
    */
   static async resume(
     relayBaseUrl: string,
@@ -250,7 +280,23 @@ export class RelayClient {
   ): Promise<RelayClient> {
     const client = new RelayClient(relayBaseUrl, sessionId, secret, requestTimeoutMs);
     await client.getSession();
+    await client.reportHost();
     return client;
+  }
+
+  /** Best-effort, and a 404 is not the session ending: a relay that predates the route answers it. */
+  private async reportHost(): Promise<void> {
+    try {
+      const host = hostIdentity();
+      const res = await this.fetch(`${this.relayBaseUrl}/sessions/${this.sessionId}/host`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify({ host_id: host.hostId, host_name: host.hostName }),
+      });
+      if (!res.ok && res.status !== 404) console.error(`Failed to report this Host: HTTP ${res.status}`);
+    } catch (e) {
+      console.error("Failed to report this Host:", (e as Error).message);
+    }
   }
 
   /**
@@ -376,6 +422,49 @@ export class RelayClient {
     for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
     form.append("file", new Blob([bytes], { type: contentType }));
     const res = await boundedFetch(upload.url, { method: "POST", body: form }, IMAGE_UPLOAD_TIMEOUT_MS);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${await res.text()}`);
+    }
+  }
+
+  /**
+   * Asks the relay to mint an Archived file id and sign an upload for it,
+   * like {@link signImageUpload}. The relay keeps `filename` as the name the
+   * file downloads under.
+   *
+   * Throws {@link SessionEndedError} once the relay reports the session gone.
+   */
+  async signFileUpload(filename: string, byteLength: number): Promise<FileUpload> {
+    const res = await this.fetch(`${this.relayBaseUrl}/sessions/${this.sessionId}/files`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...this.authHeaders() },
+      body: JSON.stringify({ filename, byte_length: byteLength }),
+    });
+    await checkTerminal(res);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${await res.text()}`);
+    }
+    const body = (await res.json()) as {
+      file_id: string;
+      upload: { url: string; fields: Record<string, string> };
+    };
+    return { fileId: body.file_id, url: body.upload.url, fields: body.upload.fields };
+  }
+
+  /**
+   * Streams the file at `path` straight to S3 with the POST the relay signed.
+   * The Blob is backed by the file on disk and read only as it is sent, so a
+   * 500MB file is never held in memory. `signal` cancels the upload.
+   */
+  async uploadFile(upload: FileUpload, path: string, signal: AbortSignal): Promise<void> {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+    form.append("file", await openAsBlob(path, { type: "application/octet-stream" }));
+    const res = await fetch(upload.url, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(FILE_UPLOAD_TIMEOUT_MS)]),
+    });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${await res.text()}`);
     }

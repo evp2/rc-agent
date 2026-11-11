@@ -4,14 +4,15 @@ Drive a headless coding agent from your phone. The connector runs locally
 next to a real project directory, picks up Commands from the relay, hands them
 to an agent SDK, and streams the output back to your phone. The agent is either
 Claude, through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript),
-or GitHub Copilot, through the [Copilot SDK](https://github.com/github/copilot-sdk).
+GitHub Copilot, through the [Copilot SDK](https://github.com/github/copilot-sdk),
+or the [Pi coding agent](https://github.com/earendil-works/pi), through its SDK.
 
 ## Prerequisites
 
-**1. Node.js 22+**
+**1. Node.js 22.19+**
 
 ```bash
-node --version   # must be >= 22
+node --version   # must be >= 22.19
 ```
 
 **2. Claude CLI installed and authenticated**
@@ -35,9 +36,12 @@ sign in to the Copilot CLI instead (see [Copilot provider](#copilot) below).
 
 **3. A running relay**
 
-The connector needs a `relayBaseUrl` and a Connector credential minted for it
-by an operator of a deployed `claude-remote-control` relay stack (see the
-relay's README for how a credential is minted and revoked).
+The connector needs a Connector credential minted for it by an operator of a
+deployed `claude-remote-control` relay stack (see the relay's README for how a
+credential is minted and revoked). At startup it asks `https://claude-rc.netlify.app/api`
+where the relay is. To skip that lookup, or to use a relay that endpoint does not
+know about (a local one, say), set `relayBaseUrl` in the config; to ask a different
+lookup endpoint, set `relayLookupUrl`.
 
 ## Install
 
@@ -61,11 +65,140 @@ cp connector.config.example.json connector.config.json
 # Edit: connectorCredential, and optionally projectDir (defaults to cwd)
 ```
 
+The optional top-level `engine` (`"claude"`, `"copilot"` or `"pi"`) names the
+agent that runs the session. Without it, the provider decides: `anthropic` and
+`bedrock` run Claude, `copilot` runs Copilot. An `engine` the provider can't
+run is rejected at startup.
+
+### Pi
+
+`"engine": "pi"` runs the Pi coding agent inside the connector, on any of the
+three providers. It uses your own Pi setup (`~/.pi/agent`, or
+`PI_CODING_AGENT_DIR`): the login `pi` stored, your default model, and your
+session files. Sign in with `pi` and `/login` first. Pi extensions never load
+inside the connector.
+
+```json
+{
+  "engine": "pi",
+  "provider": { "type": "anthropic", "model": "claude-opus-4-5", "thinkingLevel": "medium" }
+}
+```
+
+`model` is a Pi model id on that provider (`pi --list-models`); without it,
+Pi's own default model is used, and it must be on the configured provider.
+`thinkingLevel` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`
+or `max`; without it, Pi's own default applies. The connector refuses to start,
+before printing a phone URL, when Pi has no model, no credential for it, or a
+model on another provider.
+
+Pi has no background shell or subagent of its own, so the connector gives the
+model a `bash_background` tool and a `subagent` tool. A command or subagent it
+starts is a Background task: it gets a card and a place in the tray, Kill ends
+it, and when it finishes the model picks the conversation back up on its own,
+without a push. A `subagent` call waits for the answer unless the model asks
+for it in the background. A subagent is a separate `pi` process in the same
+directory on the session's model and thinking level unless you configure a
+subagent profile (below), with Pi's file and shell tools only: no
+questions, images, codemode, MCP or saved session, and its tool calls stay off
+the phone. Its token usage counts toward the Turn that receives its result. At
+most four tasks run at once, shells and subagents together. Stop, and stopping
+the connector, end any still running.
+
+#### Subagent profiles
+
+A profile picks the model and thinking level a subagent runs on. Without one,
+a subagent inherits the session's current model and thinking level.
+
+```json
+"provider": {
+  "type": "anthropic",
+  "subagents": {
+    "default": { "model": "anthropic/claude-haiku-5-5", "thinkingLevel": "low" },
+    "profiles": {
+      "review": { "model": "anthropic/claude-opus-5-5", "thinkingLevel": "high", "description": "Careful code review" }
+    }
+  }
+}
+```
+
+A subagent that names no profile uses `default`. The `subagent` tool only
+offers a `profile` argument when `profiles` is configured, listing each name and
+its `description`. A profile's `model` is written `provider/id` as
+`pi --list-models` shows it, and may be on any provider the relay accepts; a
+field a profile leaves out is inherited from the session. Every configured model
+is checked when the connector starts, like `provider.model`. A configured model
+stays fixed when you switch the session's model with `/model`.
+
+#### Bedrock guardrail
+
+On the Bedrock provider, `guardrail` makes every Bedrock request the Pi session
+sends carry an Amazon Bedrock guardrail:
+
+```json
+"provider": {
+  "type": "bedrock",
+  "guardrail": { "identifier": "YOUR_GUARDRAIL_ID", "version": "DRAFT" }
+}
+```
+
+`identifier` is the guardrail's ID or ARN, and `version` is a version number
+such as `"1"`, or `"DRAFT"`; both are required, non-empty strings. It is set in the
+config only, with no environment variable. The connector refuses to start when
+`guardrail` is set on any engine other than Pi, or on Pi with a provider other
+than `bedrock`. A subagent on a Bedrock model carries it too, and fails closed:
+if the connector can't apply the guardrail to the subagent, the subagent
+doesn't run and the call fails, rather than sending a request without it. A
+subagent on another provider runs without it.
+
+Treat it as defence in depth, not the only control: an IAM policy that denies
+Bedrock requests without the guardrail remains the backstop.
+
+#### Renewing expired Bedrock credentials
+
+On Bedrock, Pi can renew short-lived AWS credentials itself when they expire
+mid-session:
+
+```json
+"provider": {
+  "type": "bedrock",
+  "awsAuthRefresh": ["aws", "sso", "login", "--profile", "dev"]
+}
+```
+
+`awsAuthRefresh` is the command and its arguments, run directly with no shell,
+so nothing in it is expanded or quoted. When a Bedrock call fails because the
+credentials have expired (an `ExpiredToken` error, or "The security token
+included in the request is expired"), the connector runs the command, waits for
+it, re-reads the AWS profile files, and sends the same call again, once. If
+that call fails too, its error ends the Turn and the command is not run again
+for it. Any other error, such as throttling or access denied, never runs the
+command.
+
+Calls that expire while the command is running, in any session, wait for that
+same run and are each sent again once when it finishes, so parallel work opens
+one sign-in, not several. For 30 seconds after a run finishes, the command is
+not run again. A call that expires in that window after a successful run is
+sent again once on the renewed credentials; after a failed run it ends with its
+expiry error, so a command that fails instantly cannot be re-run by every call.
+
+The command's stdout is discarded, and nothing it prints reaches the relay or
+the phone. If it exits non-zero, is killed, or runs past its 5-minute limit,
+the Turn ends with the original expiry error, and the connector's log records
+the exit status and the end of its stderr, with credential-looking values
+redacted. The command needs no terminal: its stdin is closed.
+
+It is accepted only with `"engine": "pi"` and `provider.type` `bedrock`;
+anywhere else the connector refuses to start. Subagents do not renew
+credentials: they never run the command, and each one uses the credentials
+current when it starts, so an expiry inside a subagent is not rescued. The
+connector still re-reads the AWS profile files before every Bedrock Turn, so
+credentials renewed outside the connector are picked up without it.
+
 ### Anthropic provider (claude.ai subscription or API key)
 
 ```json
 {
-  "relayBaseUrl": "https://YOUR_RELAY.execute-api.us-east-1.amazonaws.com/test",
   "connectorCredential": "YOUR_CONNECTOR_CREDENTIAL",
   "projectDir": "",
   "provider": {
@@ -106,13 +239,35 @@ environment.
 
 AWS credentials are resolved from the normal SDK chain (`AWS_PROFILE`,
 environment variables, SSO, instance profile, or `AWS_BEARER_TOKEN_BEDROCK`).
-The connector never manages credentials itself — configure them before starting:
+The connector never manages credentials itself, except that Pi can run a
+command you configure to renew expired ones (see
+[Renewing expired Bedrock credentials](#renewing-expired-bedrock-credentials)).
+Configure them before starting:
 
 ```bash
 aws configure           # static keys
 # or
 aws sso login           # SSO / IAM Identity Center
 ```
+
+### Claude Code executable
+
+On either Claude provider, `claudeExecutable` runs an installed Claude Code
+binary instead of the one bundled with the Agent SDK — for instance when your
+registry mirror lacks the SDK's per-platform Claude Code package:
+
+```json
+"provider": { "type": "anthropic", "claudeExecutable": "/usr/local/bin/claude" }
+```
+
+It is used for every Turn and for the startup probes that fill the "/" menu.
+There is no environment variable for it. It is only allowed on the Claude
+Engine: a `pi` or `copilot` engine with it set, or an empty value, is rejected
+at startup. The path itself is not checked at startup, so a wrong one shows up
+as each Turn failing with the SDK's error.
+
+The example config carries it as `"//claudeExecutable"`, which the connector
+ignores; drop the `//` to turn it on.
 
 ### Copilot provider <a name="copilot"></a>
 
@@ -202,8 +357,8 @@ check and re-run it before moving to the next step.
 node --version
 ```
 
-**Pass:** printed version is `v22` or higher.
-**Fail:** install Node.js 22+ before continuing. Do not proceed with an older version.
+**Pass:** printed version is `v22.19` or higher.
+**Fail:** install Node.js 22.19+ before continuing. Do not proceed with an older version.
 
 **Running Node 24 in cluster:** set `NODE_USE_ENV_PROXY=1` in the environment
 now, before any later step talks to the relay. Without it, cluster's proxy
@@ -322,9 +477,8 @@ Then confirm or adjust:
   prompted Turn would hang. Point it only at a checkout the user is willing to
   let an agent modify without being asked.**
 - `provider` — already set to `{"type":"anthropic"}`; change to the [Bedrock](#bedrock) or [Copilot](#copilot) shape if needed
-- `inactivityCompact` — already set to `{"afterMinutes":30}`, so the connector submits its own
-  `/compact` after 30 minutes with no real Command completing. Remove the field entirely to turn
-  this off, or change `afterMinutes` (5 minutes minimum).
+- `inactivityCompact` — off unless added. Set `{"afterMinutes":30}` to have the connector submit
+  its own `/compact` after 30 minutes with no real Command completing (5 minutes minimum).
 
 `permissionMode` is not a field any more. If an existing config still has one,
 it is ignored and the connector warns at startup; remove it.
@@ -337,11 +491,13 @@ grep -E "REPLACE_ME|/path/to/" connector.config.json && echo "NEEDS EDITING" || 
 
 ### Step 8 — Relay reachability
 
-Extract `relayBaseUrl` from the config and hit `GET /` — this should return the
-phone HTML without any auth:
+Take `relayBaseUrl` from the config, or from the lookup endpoint if the config has none,
+and hit `GET /` — this should return the phone HTML without any auth:
 
 ```bash
-RELAY=$(node -e "const c=JSON.parse(require('fs').readFileSync('connector.config.json','utf8')); process.stdout.write(c.relayBaseUrl)")
+RELAY=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).relayBaseUrl ?? ''")
+CREDENTIAL=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).connectorCredential")
+[ -n "$RELAY" ] || RELAY=$(curl -sf -X POST -H "X-Connector-Credential: $CREDENTIAL" https://claude-rc.netlify.app/api | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).relayBaseUrl")
 curl -sf "${RELAY}/" -o /dev/null -w "HTTP %{http_code}\n"
 ```
 
@@ -357,8 +513,9 @@ are working, without starting the SDK or needing a phone.
 Extract config values with node (works cross-platform, no jq required):
 
 ```bash
-RELAY=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).relayBaseUrl")
+RELAY=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).relayBaseUrl ?? ''")
 CREDENTIAL=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).connectorCredential")
+[ -n "$RELAY" ] || RELAY=$(curl -sf -X POST -H "X-Connector-Credential: $CREDENTIAL" https://claude-rc.netlify.app/api | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).relayBaseUrl")
 PROJECT=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).projectDir")
 PROVIDER=$(node -p "JSON.parse(require('fs').readFileSync('connector.config.json','utf8')).provider.type")
 ```
@@ -439,14 +596,14 @@ way. Use `rc-agent stop --end` only to deliberately discard the conversation.
 
 All of the following must be true before reporting success:
 
-- [ ] Node.js >= 22
+- [ ] Node.js >= 22.19
 - [ ] The provider's CLI on PATH: `claude` (anthropic) or `copilot` (copilot, unless using `COPILOT_GITHUB_TOKEN`)
 - [ ] Claude CLI authenticated (anthropic), AWS credentials valid (bedrock), **or** Copilot signed in or `COPILOT_GITHUB_TOKEN` set (copilot)
 - [ ] `npm install` succeeded
 - [ ] `npm run typecheck` clean
 - [ ] `npm run build` succeeded; `dist/index.js` is executable with shebang
 - [ ] `connector.config.json` exists with no placeholder values
-- [ ] `GET <relayBaseUrl>/` returns HTTP 200
+- [ ] `GET <relay address>/` returns HTTP 200
 - [ ] `POST /sessions` with correct connectorCredential returns a session JSON
 - [ ] `POST /sessions/{id}/end` returns HTTP 200
 - [ ] `rc-agent start` prints a phone URL; `rc-agent status` shows the process running and

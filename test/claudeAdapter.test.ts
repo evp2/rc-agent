@@ -5,8 +5,11 @@ import type { HookInput, McpSdkServerConfigWithInstance, Options, SDKMessage } f
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { ClaudeEngine } from "../src/engine/claude/adapter.ts";
+import { ClaudeEngine, createClaudeEngine } from "../src/engine/claude/adapter.ts";
+import type { ClaudeProviderConfig } from "../src/provider.ts";
 import type {
+  ArchiveFileOutcome,
+  EngineFile,
   EngineAnswer,
   EngineEvent,
   EngineImage,
@@ -21,13 +24,15 @@ import {
   initWithSkills,
   result,
   scriptedQuery,
+  taskNotification,
   taskStarted,
 } from "./claudeDoubles.ts";
 import {
+  ARCHIVE_FILE_CALL,
   runEngineGuaranteeSuite,
   SHOW_IMAGE_CALL,
+  type ConnectorToolResult,
   type EngineGuaranteeHarness,
-  type ShowImageToolResult,
 } from "./engineGuaranteeSuite.ts";
 import { reactiveQuery } from "./engineReactiveQuery.ts";
 
@@ -75,6 +80,7 @@ const harness: EngineGuaranteeHarness = {
       env: {},
     }),
 
+  killsBackgroundTasks: true,
   makeBackgroundTaskEngine: () =>
     new ClaudeEngine({
       query: reactiveQuery({
@@ -84,37 +90,58 @@ const harness: EngineGuaranteeHarness = {
       env: {},
     }),
 
-  // The model's call goes to the in-process MCP server the adapter handed
-  // the SDK, over the same protocol the real CLI speaks to it, before the
-  // rest of the Turn reaches the adapter.
+  makeWakingBackgroundTaskEngine: () =>
+    new ClaudeEngine({
+      query: reactiveQuery({
+        subTurns: [[init(), assistantText("starting"), taskStarted("bg-1"), result()]],
+        selfStarted: [taskNotification("bg-1"), init(), assistantText("it finished"), result()],
+        hangAfterLast: true,
+      }),
+      env: {},
+    }),
+
   makeShowImageEngine: () => {
-    let seen: ShowImageToolResult | undefined;
-    let options: Options | undefined;
-    const calling = assistantText("let me show you");
-    const { query } = scriptedQuery([init(), calling, assistantText("there it is"), result()], {
-      onOptions: (o) => {
-        options = o;
-      },
-      onYield: async (m) => {
-        if (m !== calling) return;
-        const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
-        const client = await connectToShowImageServer(options);
-        const reply = await client.callTool({
-          name: "show_image",
-          arguments: { path, caption },
-          _meta: { "claudecode/toolUseId": toolUseId },
-        });
-        await client.close();
-        const [first] = reply.content as { type: string; text?: string }[];
-        seen = { text: first?.text ?? "", isError: reply.isError === true };
-      },
-    });
-    return { engine: new ClaudeEngine({ query, env: {} }), toolResult: () => seen };
+    const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
+    return toolCallingEngine("show_image", toolUseId, { path, caption });
+  },
+
+  makeArchiveFileEngine: () => {
+    const { toolUseId, path } = ARCHIVE_FILE_CALL;
+    return toolCallingEngine("archive_file", toolUseId, { path });
   },
 };
 
+/**
+ * The model's call goes to the in-process MCP server the adapter handed the
+ * SDK, over the same protocol the real CLI speaks to it, before the rest of
+ * the Turn reaches the adapter.
+ */
+function toolCallingEngine(
+  name: string,
+  toolUseId: string,
+  args: Record<string, unknown>,
+): { engine: ClaudeEngine; toolResult(): ConnectorToolResult | undefined } {
+  let seen: ConnectorToolResult | undefined;
+  let options: Options | undefined;
+  const calling = assistantText("calling the tool");
+  const { query } = scriptedQuery([init(), calling, assistantText("done"), result()], {
+    onOptions: (o) => {
+      options = o;
+    },
+    onYield: async (m) => {
+      if (m !== calling) return;
+      const client = await connectToConnectorToolsServer(options);
+      const reply = await client.callTool({ name, arguments: args, _meta: { "claudecode/toolUseId": toolUseId } });
+      await client.close();
+      const [first] = reply.content as { type: string; text?: string }[];
+      seen = { text: first?.text ?? "", isError: reply.isError === true };
+    },
+  });
+  return { engine: new ClaudeEngine({ query, env: {} }), toolResult: () => seen };
+}
+
 /** An MCP client connected to the in-process server the adapter handed the SDK in `options`. */
-async function connectToShowImageServer(options: Options | undefined): Promise<Client> {
+async function connectToConnectorToolsServer(options: Options | undefined): Promise<Client> {
   const servers = Object.values(options?.mcpServers ?? {});
   const server = servers.find((s): s is McpSdkServerConfigWithInstance => s.type === "sdk");
   assert.ok(server, "an in-process MCP server was handed to the SDK");
@@ -305,7 +332,7 @@ async function openWithShowImage(
   session.send("show me");
   await collect(it, (e) => e.type === "turn_started");
 
-  const client = await connectToShowImageServer(capturedOptions);
+  const client = await connectToConnectorToolsServer(capturedOptions);
   return {
     client,
     async close() {
@@ -935,6 +962,32 @@ test("ClaudeEngine: the menu is refreshed after a Turn's init, and a slower star
   assert.ok(!rest.some((e) => e.type === "menu"), `a stale menu was published: ${JSON.stringify(rest)}`);
 });
 
+async function optionsOfProbesAndOneTurn(provider: ClaudeProviderConfig): Promise<Options[]> {
+  const seen: Options[] = [];
+  const { query } = scriptedQuery([initWithSkills([]), result()], { onOptions: (options) => seen.push(options) });
+  const session = await createClaudeEngine(provider, query).open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const it = session.events[Symbol.asyncIterator]();
+  session.send("hello");
+  await collect(it, (e) => e.type === "turn_ended");
+  await session.close();
+  return seen;
+}
+
+test("createClaudeEngine: a configured Claude executable runs both startup probes and every Turn", async () => {
+  const seen = await optionsOfProbesAndOneTurn({ type: "anthropic", claudeExecutable: "/opt/claude/bin/claude" });
+
+  assert.equal(seen.filter((o) => o.systemPrompt === undefined).length, 2, "both startup probes ran");
+  assert.equal(seen.filter((o) => o.systemPrompt !== undefined).length, 1, "the Turn ran");
+  for (const options of seen) assert.equal(options.pathToClaudeCodeExecutable, "/opt/claude/bin/claude");
+});
+
+test("createClaudeEngine: without a Claude executable, no query names one", async () => {
+  const seen = await optionsOfProbesAndOneTurn({ type: "anthropic" });
+
+  assert.equal(seen.length, 3);
+  for (const options of seen) assert.equal("pathToClaudeCodeExecutable" in options, false);
+});
+
 test("ClaudeEngine: a startup probe that fails leaves the menu for the first Turn to fill", async () => {
   const engine = new ClaudeEngine({
     query: scriptedQuery([]).query,
@@ -948,4 +1001,68 @@ test("ClaudeEngine: a startup probe that fails leaves the menu for the first Tur
   const events: EngineEvent[] = [];
   for await (const e of session.events) events.push(e);
   assert.deepEqual(events, []);
+});
+
+/** Like {@link openWithShowImage}, for `archive_file` and `onArchiveFile`. */
+async function openWithArchiveFile(
+  onArchiveFile: (file: EngineFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>,
+): Promise<{ client: Client; close(): Promise<void> }> {
+  let capturedOptions: Options | undefined;
+  const { query } = scriptedQuery([init()], {
+    onOptions: (options) => {
+      capturedOptions = options;
+    },
+  });
+  const engine = new ClaudeEngine({ query, env: {} });
+  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), onArchiveFile });
+  const it = session.events[Symbol.asyncIterator]();
+  session.send("archive it");
+  await collect(it, (e) => e.type === "turn_started");
+
+  const client = await connectToConnectorToolsServer(capturedOptions);
+  return {
+    client,
+    async close() {
+      await client.close();
+      await session.close();
+    },
+  };
+}
+
+test("ClaudeEngine: archive_file is registered, and a call reaches onArchiveFile with its tool-use id", async () => {
+  let received: EngineFile | undefined;
+  const { client, close } = await openWithArchiveFile(async (file) => {
+    received = file;
+    return { archived: true, filename: "app.exe", byteLength: 48_234_496 };
+  });
+
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name), ["archive_file"]);
+
+  const result = await client.callTool({
+    name: "archive_file",
+    arguments: { path: "dist/app.exe" },
+    _meta: { "claudecode/toolUseId": "toolu_file" },
+  });
+
+  assert.deepEqual(received, { toolUseId: "toolu_file", path: "dist/app.exe" });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.content, [
+    { type: "text", text: "Archived app.exe (46.0 MB); the human can download it from their transcript." },
+  ]);
+  await close();
+});
+
+test("ClaudeEngine: an archive_file that fails comes back to the Engine as an error carrying the reason", async () => {
+  const { client, close } = await openWithArchiveFile(async () => ({ archived: false, reason: "no file there" }));
+
+  const result = await client.callTool({
+    name: "archive_file",
+    arguments: { path: "dist/app.exe" },
+    _meta: { "claudecode/toolUseId": "toolu_file" },
+  });
+
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content, [{ type: "text", text: "no file there" }]);
+  await close();
 });

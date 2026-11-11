@@ -1,6 +1,7 @@
 import { FakeEngine, sayAndFinish, type FakeEngineScript, type FakeEngineSession } from "../src/engine/fakeEngine.ts";
 import type { Engine, EngineSession } from "../src/engine/types.ts";
-import type { CommandRecord, EventInput, ImageUpload, RelayClient } from "../src/relay/client.ts";
+import type { CommandRecord, EventInput, FileUpload, ImageUpload, RelayClient } from "../src/relay/client.ts";
+import { archiveFile } from "../src/session/archivedFiles.ts";
 import type { SessionContext } from "../src/session/context.ts";
 import { createBannerDeduper } from "../src/session/engineEvents.ts";
 import { InFlight, type InFlightDeps } from "../src/session/inFlight.ts";
@@ -51,8 +52,14 @@ export class FakeRelay {
   /** Set to make every postEvents batch carrying an `image` Event reject, as a relay that refuses the Image would. */
   rejectImageEvents: Error | undefined;
 
+  /** Like {@link rejectImageEvents}, for `archived_file` Events. */
+  rejectArchivedFileEvents: Error | undefined;
+
   async postEvents(events: EventInput[]): Promise<number> {
     if (this.rejectImageEvents && events.some((e) => e.type === "image")) throw this.rejectImageEvents;
+    if (this.rejectArchivedFileEvents && events.some((e) => e.type === "archived_file")) {
+      throw this.rejectArchivedFileEvents;
+    }
     this.posted.push(...events);
     return events.length;
   }
@@ -85,6 +92,30 @@ export class FakeRelay {
       this.failNextUpload = undefined;
       throw e;
     }
+  }
+
+  /** Every Archived file upload the relay was asked to sign. */
+  readonly signedFiles: { filename: string; byteLength: number }[] = [];
+  /** Every Archived file sent to S3, by the path it was streamed from. */
+  readonly uploadedFiles: { fileId: string; path: string }[] = [];
+
+  /** Runs while an Archived file is "uploading", to change the file, fail the upload, or wait on its signal. */
+  duringFileUpload: ((path: string, signal: AbortSignal) => Promise<void>) | undefined;
+
+  async signFileUpload(filename: string, byteLength: number): Promise<FileUpload> {
+    this.signedFiles.push({ filename, byteLength });
+    if (this.failNextSign) {
+      const e = this.failNextSign;
+      this.failNextSign = undefined;
+      throw e;
+    }
+    const fileId = `file-${this.signedFiles.length}`;
+    return { fileId, url: "https://bucket.s3.test/", fields: { key: `files/sess/${fileId}` } };
+  }
+
+  async uploadFile(upload: FileUpload, path: string, signal: AbortSignal): Promise<void> {
+    this.uploadedFiles.push({ fileId: upload.fileId, path });
+    await this.duringFileUpload?.(path, signal);
   }
 
   /** Every putSkills call, so a test can assert what the periodic report carried. */
@@ -212,6 +243,7 @@ export async function makeTurnHarness(
     resume: opts.resume,
     onQuestion: (question, signal) => answerQuestion(ctx, question, signal),
     onShowImage: (image, signal) => showImage(ctx, image, signal),
+    onArchiveFile: (file, signal) => archiveFile(ctx, file, signal),
   });
 
   ctx = {

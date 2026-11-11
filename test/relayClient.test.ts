@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { RelayClient } from "../src/relay/client.ts";
-import { CONNECTOR_VERSION } from "../src/version.ts";
+import type { RelayClient as RelayClientType } from "../src/relay/client.ts";
+
+// Session creation records the host id under HOME, fixed when the client loads.
+process.env.HOME = mkdtempSync(join(tmpdir(), "crc-relay-client-home-"));
+const { RelayClient } = await import("../src/relay/client.ts");
+const { CONNECTOR_VERSION } = await import("../src/version.ts");
 
 /**
  * Observed in production: a relay request whose connection hangs (no
@@ -124,3 +131,120 @@ test("a relay that rejects the connector credential fails session creation with 
     globalThis.fetch = realFetch;
   }
 });
+
+test("session creation sends the configured engine, and omits it when none is configured", async () => {
+  const realFetch = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  try {
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(
+        JSON.stringify({ session_id: "s1", secret: "k", phone_url: "p", netlify_url: "n", control_url: "c" }),
+      );
+    }) as typeof fetch;
+    const input = { permissionMode: "bypassPermissions", providerType: "copilot", projectDir: "/tmp/project" } as const;
+
+    await RelayClient.create("https://relay.test", "testCred0001", { ...input, engine: "copilot" });
+    await RelayClient.create("https://relay.test", "testCred0001", input);
+
+    assert.equal(bodies[0].engine, "copilot");
+    assert.equal("engine" in bodies[1], false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+/**
+ * An Archived file goes to S3 as the signed form's last part, read from disk
+ * as it is sent. This drives the real client against a real HTTP server, so
+ * the multipart body is the one fetch actually produces.
+ */
+test("uploadFile posts the signed fields, then the file's bytes as the form's last part", async () => {
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const dir = mkdtempSync(join(tmpdir(), "upload-"));
+  const path = join(dir, "app.exe");
+  writeFileSync(path, "MZ not really a program");
+  let received: { contentType: string; body: Buffer } | undefined;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      received = { contentType: req.headers["content-type"] ?? "", body: Buffer.concat(chunks) };
+      res.writeHead(204).end();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as { port: number };
+
+  try {
+    const client = await withFakeResume();
+    await client.uploadFile(
+      { fileId: "file-1", url: `http://127.0.0.1:${port}/`, fields: { key: "files/sess-1/file-1", Policy: "p" } },
+      path,
+      new AbortController().signal,
+    );
+
+    const form = await new Response(received!.body, {
+      headers: { "content-type": received!.contentType },
+    }).formData();
+    assert.deepEqual([...form.keys()], ["key", "Policy", "file"]);
+    assert.equal(form.get("key"), "files/sess-1/file-1");
+    const file = form.get("file") as File;
+    assert.equal(file.type, "application/octet-stream");
+    assert.equal(await file.text(), "MZ not really a program");
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A Blob that reads from disk as it is sent stops reading once the file
+ * changes under it; one built from bytes read up front would still read the
+ * old contents. So a body that still reads after the file changes was
+ * buffered whole.
+ */
+test("uploadFile streams the file from disk rather than reading it whole into memory", async () => {
+  const { appendFileSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const dir = mkdtempSync(join(tmpdir(), "upload-"));
+  const path = join(dir, "app.exe");
+  writeFileSync(path, "MZ not really a program");
+  const client = await withFakeResume();
+  const realFetch = globalThis.fetch;
+  let sent: Blob | undefined;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    sent = (init.body as FormData).get("file") as Blob;
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  try {
+    await client.uploadFile(
+      { fileId: "file-1", url: "https://bucket.s3.test/", fields: { key: "files/sess-1/file-1" } },
+      path,
+      new AbortController().signal,
+    );
+    appendFileSync(path, " that grew");
+
+    await assert.rejects(sent!.text(), { name: "NotReadableError" });
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A RelayClient resumed against a relay faked just long enough to construct it. */
+async function withFakeResume(): Promise<RelayClientType> {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+  try {
+    return await RelayClient.resume("http://relay.test", "sess-1", "secret");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}

@@ -1,9 +1,16 @@
-import { PERMISSION_MODE, type ConnectorConfig, type InactivityCompactConfig } from "../config";
+import {
+  PERMISSION_MODE,
+  relayProvider,
+  type ConnectorConfig,
+  type InactivityCompactConfig,
+  type ResolvedConnectorConfig,
+} from "../config";
 import { createEngine } from "../engine/create";
 import { fakeEnginePersona } from "../engine/fakePersonas";
 import type { Engine, EngineKind } from "../engine/types";
 import { RelayClient, SessionEndedError } from "../relay/client";
 import { isReusableState, readState, writeState, type ConnectorState } from "../state";
+import { archiveFile } from "./archivedFiles";
 import { persist } from "./commands";
 import type { SessionContext } from "./context";
 import { createBannerDeduper } from "./engineEvents";
@@ -123,7 +130,7 @@ export interface RunHandle {
  * State belonging to a different relay, project directory or Engine is ignored
  * rather than trusted -- see {@link isReusableState}.
  */
-async function acquireSession(config: ConnectorConfig, engine: EngineKind): Promise<{
+async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKind): Promise<{
   client: RelayClient;
   phoneUrl: string;
   staticUrl: string | undefined;
@@ -162,9 +169,8 @@ async function acquireSession(config: ConnectorConfig, engine: EngineKind): Prom
     config.connectorCredential,
     {
       permissionMode: PERMISSION_MODE,
-      providerType: config.provider.type,
-      providerModel: config.provider.type === "anthropic" ? undefined : config.provider.model,
-      providerRegion: config.provider.type === "bedrock" ? config.provider.region : undefined,
+      ...relayProvider(config),
+      engine: config.engine,
       projectDir: config.projectDir,
     },
   );
@@ -177,7 +183,7 @@ async function acquireSession(config: ConnectorConfig, engine: EngineKind): Prom
  * Runs the session loop in the foreground until stopped. Returns once the
  * session is live, so a caller can report the phone URL before the loop ends.
  */
-export async function runConnector(config: ConnectorConfig): Promise<RunHandle> {
+export async function runConnector(config: ResolvedConnectorConfig): Promise<RunHandle> {
   const engine = selectEngine(config);
   // Before a relay session exists: an Engine that can never run should fail
   // here, with its own message, rather than after a phone has paired.
@@ -210,6 +216,7 @@ export async function runConnector(config: ConnectorConfig): Promise<RunHandle> 
     resume: conversationId,
     onQuestion: (question, signal) => answerQuestion(ctx, question, signal),
     onShowImage: (image, signal) => showImage(ctx, image, signal),
+    onArchiveFile: (file, signal) => archiveFile(ctx, file, signal),
   });
 
   ctx = {

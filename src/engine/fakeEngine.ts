@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { AsyncQueue } from "../asyncQueue";
 import type { SkillInfo } from "../relay/client";
 import type {
+  ArchiveFileOutcome,
   Engine,
   EngineAnswer,
   EngineEvent,
+  EngineFile,
   EngineImage,
   EngineKind,
   EngineQuestion,
@@ -30,6 +32,8 @@ export interface FakeTurnContext {
    * Resolves to the outcome.
    */
   showImage(image: EngineImage): Promise<ShowImageOutcome>;
+  /** Like {@link showImage}, for an `archive_file` call and `onArchiveFile`. */
+  archiveFile(file: EngineFile): Promise<ArchiveFileOutcome>;
   /**
    * Resolves the next time `steer()` is called while this Turn is running,
    * with the steered text. A handler that means to be steerable races this
@@ -133,6 +137,10 @@ class TurnController implements FakeTurnContext {
     return this.session.showImage(image, this);
   }
 
+  archiveFile(file: EngineFile): Promise<ArchiveFileOutcome> {
+    return this.session.archiveFile(file, this);
+  }
+
   waitForSteer(): Promise<string> {
     // A Turn that ends (or is stopped) without ever being Steered leaves this
     // hanging rather than rejecting, since nothing is left that will ever
@@ -221,22 +229,44 @@ class FakeEngineSessionImpl implements FakeEngineSession {
   async showImage(image: EngineImage, turn: TurnController): Promise<ShowImageOutcome> {
     const onShowImage = this.options.onShowImage;
     if (!onShowImage) throw new Error("this session was opened without onShowImage");
-    this.outbox.push({
-      type: "tool_use",
-      toolUseId: image.toolUseId,
-      name: "show_image",
-      input: { path: image.path, ...(image.caption !== undefined ? { caption: image.caption } : {}) },
-    });
+    return this.runTool(
+      turn,
+      image.toolUseId,
+      "show_image",
+      { path: image.path, ...(image.caption !== undefined ? { caption: image.caption } : {}) },
+      (signal) => onShowImage(image, signal),
+      (outcome) => (outcome.shown ? { text: "shown", isError: false } : { text: outcome.reason, isError: true }),
+    );
+  }
+
+  async archiveFile(file: EngineFile, turn: TurnController): Promise<ArchiveFileOutcome> {
+    const onArchiveFile = this.options.onArchiveFile;
+    if (!onArchiveFile) throw new Error("this session was opened without onArchiveFile");
+    return this.runTool(
+      turn,
+      file.toolUseId,
+      "archive_file",
+      { path: file.path },
+      (signal) => onArchiveFile(file, signal),
+      (outcome) => (outcome.archived ? { text: "archived", isError: false } : { text: outcome.reason, isError: true }),
+    );
+  }
+
+  /** Reports a tool call and its result around `run`, whose signal aborts when the Turn is stopped. */
+  private async runTool<O>(
+    turn: TurnController,
+    toolUseId: string,
+    name: string,
+    input: Record<string, unknown>,
+    run: (signal: AbortSignal) => Promise<O>,
+    result: (outcome: O) => { text: string; isError: boolean },
+  ): Promise<O> {
+    this.outbox.push({ type: "tool_use", toolUseId, name, input });
     const abortController = new AbortController();
     if (turn.stopped) abortController.abort();
     else void turn.waitForStop().then(() => abortController.abort());
-    const outcome = await onShowImage(image, abortController.signal);
-    this.outbox.push({
-      type: "tool_result",
-      toolUseId: image.toolUseId,
-      text: outcome.shown ? "shown" : outcome.reason,
-      isError: !outcome.shown,
-    });
+    const outcome = await run(abortController.signal);
+    this.outbox.push({ type: "tool_result", toolUseId, ...result(outcome) });
     return outcome;
   }
 
