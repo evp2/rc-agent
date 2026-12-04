@@ -38,7 +38,8 @@ import { type FinishedTask, TaskRegistry } from "./backgroundTasks";
 import { chooseEffort, chooseModel } from "./modelCommands";
 import { type SubagentCommand, subagentSettings } from "./subagent";
 import { refreshAwsProfileFiles } from "./awsProfile";
-import { createGuardrailExtension } from "./guardrail";
+import { applyGuardrail } from "./guardrail";
+import { retryTransportErrors } from "./transportRetry";
 import { CredentialRenewal, renewExpiredCredentials, runCommand, type RunCommand } from "./awsAuthRefresh";
 import { connectorTools, QUESTION_TOOL } from "./tools";
 
@@ -113,6 +114,7 @@ export class PiEngine implements Engine {
       cwd,
       previous ? SessionManager.open(previous) : SessionManager.create(cwd),
       connectorTools(options, tasks, this.deps.provider.subagents),
+      await options.startupText?.(),
     );
     piSession = session;
     opened = new PiEngineSession(
@@ -135,11 +137,13 @@ export class PiEngine implements Engine {
     cwd: string,
     sessionManager: SessionManager,
     customTools: ToolDefinition[] = [],
+    startupText?: string,
   ): Promise<AgentSession> {
     const { provider } = this.deps;
     const agentDir = getAgentDir();
     const modelRuntime = await this.createModelRuntime();
     if (this.renewal) renewExpiredCredentials(modelRuntime, this.renewal);
+    if (provider.guardrail) applyGuardrail(modelRuntime, provider.guardrail);
     const piProvider = PI_PROVIDERS[provider.type];
     const branch = sessionManager.getBranch();
     const chosenAlready = switchedIn(branch, "model_change");
@@ -166,9 +170,15 @@ export class PiEngine implements Engine {
         createCodemodeExtension({ mode: "on" }),
         createToolSearchExtension(),
         createMcpExtension(),
-        ...(provider.guardrail ? [createGuardrailExtension(provider.guardrail)] : []),
       ],
       additionalSkillPaths: claudeSkills,
+      ...(startupText
+        ? {
+            agentsFilesOverride: (base) => ({
+              agentsFiles: [...base.agentsFiles, { path: join(agentDir, "memories.md"), content: startupText }],
+            }),
+          }
+        : {}),
     });
     await resourceLoader.reload();
     const { session } = await createAgentSession({
@@ -182,18 +192,25 @@ export class PiEngine implements Engine {
       ...(model ? { model } : {}),
       ...(provider.thinkingLevel && !effortChosenAlready && !chosenAlready ? { thinkingLevel: provider.thinkingLevel } : {}),
     });
+    retryTransportErrors(session);
     // With no model to pick, Pi leaves a placeholder in place rather than none.
     const chosen = session.model && modelRuntime.getModel(session.model.provider, session.model.id);
     try {
       await checkRunnable(chosen, provider, modelRuntime);
       await checkSubagentModels(provider, modelRuntime);
       await session.bindExtensions({});
+      activateCodemode(session);
     } catch (e) {
       await endSession(session);
       throw e;
     }
     return session;
   }
+}
+
+// The extension registers codemode inactive, and navigateTree restores the transcript's recorded tools, which may predate it.
+function activateCodemode(session: AgentSession): void {
+  session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), "codemode"])]);
 }
 
 // dispose() alone skips session_shutdown, which is what closes the MCP servers' connections and child processes.
@@ -560,6 +577,7 @@ class PiEngineSession implements EngineSession {
     try {
       if (first) {
         await this.session.navigateTree(first.id);
+        activateCodemode(this.session);
         // Pi persists no leaf; a reopen resumes from the file's last entry, so the cleared point needs one.
         manager.appendCustomEntry("connector-clear");
       }

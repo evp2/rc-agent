@@ -51,6 +51,32 @@ export interface OpenOptions {
    * Absent means the Engine offers no `archive_file` tool at all.
    */
   onArchiveFile?(file: EngineFile, signal: AbortSignal): Promise<ArchiveFileOutcome>;
+  /**
+   * Called when the Engine uses its `list_siblings` tool, the same way as
+   * `onShowImage`. Absent means the Engine offers no `list_siblings` tool at all.
+   */
+  onListSiblings?(signal: AbortSignal): Promise<ListSiblingsOutcome>;
+  /**
+   * Called when the Engine uses its `send_dispatch` tool, the same way as
+   * `onListSiblings`. Absent means the Engine offers no `send_dispatch` tool at all.
+   */
+  onSendDispatch?(dispatch: EngineDispatch, signal: AbortSignal): Promise<SendDispatchOutcome>;
+  /**
+   * Called when the Engine uses its `remember` tool, the same way as
+   * `onShowImage`. Absent means the Engine offers no `remember` tool at all.
+   */
+  onRemember?(memory: EngineMemory, signal: AbortSignal): Promise<RememberOutcome>;
+  /**
+   * Called when the Engine uses its `forget` tool, the same way as
+   * `onRemember`. Absent means the Engine offers no `forget` tool at all.
+   */
+  onForget?(forget: EngineForget, signal: AbortSignal): Promise<ForgetOutcome>;
+  /**
+   * The Memory text -- what to do with Memories and which exist -- to give
+   * the model at the start of the Session. Absent, or resolving to
+   * undefined, means the Engine adds nothing.
+   */
+  startupText?(): Promise<string | undefined>;
 }
 
 export interface EngineSession {
@@ -112,6 +138,51 @@ export interface EngineFile {
 export type ArchiveFileOutcome =
   | { archived: true; filename: string; byteLength: number }
   | { archived: false; reason: string };
+
+/** One session the Engine can address a Dispatch to. Never carries a Control code or secret. */
+export interface EngineSibling {
+  sessionId: string;
+  projectDir: string;
+  engine: EngineKind;
+  name: string;
+}
+
+/** Either the sessions the Engine can reach, or the reason it could not find out. */
+export type ListSiblingsOutcome = { siblings: EngineSibling[] } | { reason: string };
+
+/** One `send_dispatch` call: plain text addressed to one sibling by session id. */
+export interface EngineDispatch {
+  to: string;
+  text: string;
+}
+
+/** Either the relay is holding the Dispatch for a human to promote, or the reason it is not, for the Engine to act on. */
+export type SendDispatchOutcome = { sent: true } | { sent: false; reason: string };
+
+/** Where a Memory lives: for every project, or for this repository only. */
+export type RememberScope = "global" | "project";
+
+/** One `remember` call: a Memory the Engine was asked to save. */
+export interface EngineMemory {
+  toolUseId: string;
+  scope: RememberScope;
+  name: string;
+  description: string;
+  content: string;
+}
+
+/** Either the Memory is written, with the index of the scope it was saved into as it now stands, or the reason it is not. */
+export type RememberOutcome = { saved: true; index: string; replaced?: boolean } | { saved: false; reason: string };
+
+/** One `forget` call: the scope and name of the Memory the Engine was asked to forget. */
+export interface EngineForget {
+  toolUseId: string;
+  scope: RememberScope;
+  name: string;
+}
+
+/** Either the Memory is moved aside, with that scope's index as it now stands, or the reason it is not. */
+export type ForgetOutcome = { forgotten: true; index: string } | { forgotten: false; reason: string };
 
 export interface EngineAnswer {
   answers: Record<string, string>;

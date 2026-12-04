@@ -9,6 +9,35 @@ import type { CopilotProviderConfig } from "../../provider";
 import type { SkillInfo } from "../../relay/client";
 import { ARCHIVE_FILE_DESCRIPTION, ARCHIVE_FILE_PATH_DESCRIPTION, archivedText, forwardArchiveFile } from "../archiveFileTool";
 import {
+  DISPATCH_HELD,
+  forwardListSiblings,
+  forwardSendDispatch,
+  LIST_SIBLINGS_DESCRIPTION,
+  SEND_DISPATCH_DESCRIPTION,
+  SEND_DISPATCH_TEXT_DESCRIPTION,
+  SEND_DISPATCH_TO_DESCRIPTION,
+  siblingsText,
+} from "../dispatchTools";
+import {
+  forwardRemember,
+  REMEMBER_CONTENT_DESCRIPTION,
+  REMEMBER_DESCRIPTION,
+  REMEMBER_DESCRIPTION_DESCRIPTION,
+  REMEMBER_NAME_DESCRIPTION,
+  REMEMBER_SCOPE_DESCRIPTION,
+  REMEMBER_SCOPES,
+  isRememberScope,
+  rememberedText,
+  forgottenText,
+  forwardForget,
+  forgetNameMissingText,
+  forgetScopeInvalidText,
+  rememberFieldsMissingText,
+  rememberScopeInvalidText,
+  FORGET_DESCRIPTION,
+  FORGET_NAME_DESCRIPTION,
+} from "../memoryTools";
+import {
   forwardShowImage,
   IMAGE_SHOWN,
   SHOW_IMAGE_CAPTION_DESCRIPTION,
@@ -142,11 +171,131 @@ function archiveFileTool(
   };
 }
 
+function listSiblingsTool(onListSiblings: NonNullable<OpenOptions["onListSiblings"]>): Tool {
+  return {
+    name: "list_siblings",
+    description: LIST_SIBLINGS_DESCRIPTION,
+    parameters: { type: "object", properties: {} },
+    skipPermission: true,
+    defer: "never",
+    handler: async (_args, invocation): Promise<ToolResultObject> => {
+      const outcome = await forwardListSiblings(onListSiblings, invocation.signal ?? new AbortController().signal);
+      return "siblings" in outcome
+        ? { textResultForLlm: siblingsText(outcome.siblings), resultType: "success" }
+        : failure(outcome.reason);
+    },
+  };
+}
+
+function sendDispatchTool(onSendDispatch: NonNullable<OpenOptions["onSendDispatch"]>): Tool {
+  return {
+    name: "send_dispatch",
+    description: SEND_DISPATCH_DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: SEND_DISPATCH_TO_DESCRIPTION },
+        text: { type: "string", description: SEND_DISPATCH_TEXT_DESCRIPTION },
+      },
+      required: ["to", "text"],
+    },
+    skipPermission: true,
+    defer: "never",
+    handler: async (args, invocation): Promise<ToolResultObject> => {
+      const { to, text } = (args ?? {}) as { to?: unknown; text?: unknown };
+      if (typeof to !== "string" || !to || typeof text !== "string" || !text) {
+        return failure("the Dispatch wasn't sent: it needs both a session id (to) and text");
+      }
+      const outcome = await forwardSendDispatch(
+        onSendDispatch,
+        { to, text },
+        invocation.signal ?? new AbortController().signal,
+      );
+      return outcome.sent ? { textResultForLlm: DISPATCH_HELD, resultType: "success" } : failure(outcome.reason);
+    },
+  };
+}
+
+/** Like {@link showImageTool}, for `remember` and `onRemember`. */
+function rememberTool(onRemember: NonNullable<OpenOptions["onRemember"]>): Tool {
+  return {
+    name: "remember",
+    description: REMEMBER_DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: [...REMEMBER_SCOPES], description: REMEMBER_SCOPE_DESCRIPTION },
+        name: { type: "string", description: REMEMBER_NAME_DESCRIPTION },
+        description: { type: "string", description: REMEMBER_DESCRIPTION_DESCRIPTION },
+        content: { type: "string", description: REMEMBER_CONTENT_DESCRIPTION },
+      },
+      required: ["scope", "name", "description", "content"],
+    },
+    skipPermission: true,
+    defer: "never",
+    handler: async (args, invocation): Promise<ToolResultObject> => {
+      const { scope, name, description, content } = (args ?? {}) as {
+        scope?: unknown;
+        name?: unknown;
+        description?: unknown;
+        content?: unknown;
+      };
+      if (!isRememberScope(scope)) return failure(rememberScopeInvalidText());
+      if (typeof name !== "string" || typeof description !== "string" || typeof content !== "string") {
+        return failure(rememberFieldsMissingText());
+      }
+      const outcome = await forwardRemember(
+        onRemember,
+        { toolUseId: invocation.toolCallId, scope, name, description, content },
+        invocation.signal ?? new AbortController().signal,
+      );
+      return outcome.saved
+        ? { textResultForLlm: rememberedText(scope, outcome.index, outcome.replaced), resultType: "success" }
+        : failure(outcome.reason);
+    },
+  };
+}
+
+/** Like {@link showImageTool}, for `forget` and `onForget`. */
+function forgetTool(onForget: NonNullable<OpenOptions["onForget"]>): Tool {
+  return {
+    name: "forget",
+    description: FORGET_DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: [...REMEMBER_SCOPES], description: REMEMBER_SCOPE_DESCRIPTION },
+        name: { type: "string", description: FORGET_NAME_DESCRIPTION },
+      },
+      required: ["scope", "name"],
+    },
+    skipPermission: true,
+    defer: "never",
+    handler: async (args, invocation): Promise<ToolResultObject> => {
+      const { scope, name } = (args ?? {}) as { scope?: unknown; name?: unknown };
+      if (!isRememberScope(scope)) return failure(forgetScopeInvalidText());
+      if (typeof name !== "string") return failure(forgetNameMissingText());
+      const outcome = await forwardForget(
+        onForget,
+        { toolUseId: invocation.toolCallId, scope, name },
+        invocation.signal ?? new AbortController().signal,
+      );
+      return outcome.forgotten
+        ? { textResultForLlm: forgottenText(scope, outcome.index), resultType: "success" }
+        : failure(outcome.reason);
+    },
+  };
+}
+
 /** The connector's own tools, each offered only when the session was opened with its callback. */
 function connectorTools(options: OpenOptions, stoppable: Set<AbortController>): Tool[] {
   return [
     ...(options.onShowImage ? [showImageTool(options.onShowImage)] : []),
     ...(options.onArchiveFile ? [archiveFileTool(options.onArchiveFile, stoppable)] : []),
+    ...(options.onListSiblings ? [listSiblingsTool(options.onListSiblings)] : []),
+    ...(options.onSendDispatch ? [sendDispatchTool(options.onSendDispatch)] : []),
+    ...(options.onRemember ? [rememberTool(options.onRemember)] : []),
+    ...(options.onForget ? [forgetTool(options.onForget)] : []),
   ];
 }
 
@@ -1272,6 +1421,7 @@ export class CopilotEngine implements Engine {
     let engineSession: CopilotEngineSession | undefined;
     const stoppable = new Set<AbortController>();
     const tools = connectorTools(options, stoppable);
+    const startupText = await options.startupText?.();
     const sessionOptions: CopilotSessionOptions = {
       model: this.deps.model,
       workingDirectory: options.projectDir,
@@ -1279,6 +1429,7 @@ export class CopilotEngine implements Engine {
       onUserInputRequest: (request) =>
         engineSession ? engineSession.ask(request) : Promise.reject(new Error("the session isn't open yet")),
       ...(tools.length ? { tools } : {}),
+      ...(startupText ? { systemMessage: { mode: "append" as const, content: startupText } } : {}),
     };
     // The menu is read before the session is handed over, so the first
     // Command can already be told apart from a Local command.
