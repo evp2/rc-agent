@@ -22,6 +22,9 @@ test("killProcessGroupOf ends every process in the group of the pid it's given, 
 
   assert.equal(killProcessGroupOf(leader.pid!), true);
   await exited;
+  // A killed child stays in the group until whichever process adopted it reaps it.
+  const deadline = Date.now() + 5_000;
+  while (alive(-leader.pid!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
   assert.equal(alive(-leader.pid!), false, "the whole group is gone");
 });
 
