@@ -129,8 +129,9 @@ export interface RunHandle {
  * in the state file over minting a new one, so an ordinary restart costs the
  * phone no re-pairing.
  *
- * State belonging to a different relay, project directory or Engine is ignored
- * rather than trusted -- see {@link isReusableState}.
+ * State belonging to a different project directory or Engine is ignored rather
+ * than trusted, while state saved under a different relay address is resumed
+ * at the current one -- see {@link isReusableState}.
  */
 async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKind): Promise<{
   client: RelayClient;
@@ -148,10 +149,19 @@ async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKin
         previous.sessionId,
         previous.secret,
       );
-      console.log(`Resumed session ${client.sessionId}`);
+      const relayMoved = previous.relayBaseUrl !== config.relayBaseUrl;
+      if (relayMoved) {
+        console.log(
+          `The relay address changed from ${previous.relayBaseUrl} to ${config.relayBaseUrl}; ` +
+            `kept session ${client.sessionId}.`,
+        );
+      } else {
+        console.log(`Resumed session ${client.sessionId}`);
+      }
       return {
         client,
-        phoneUrl: previous.phoneUrl || client.phoneUrl(),
+        // A saved phone link names the relay address it was minted under.
+        phoneUrl: (!relayMoved && previous.phoneUrl) || client.phoneUrl(),
         staticUrl: previous.staticUrl,
         // Asked for only when the state file has none, which is exactly the
         // session that predates control codes. Best-effort: an unreachable or
@@ -185,8 +195,10 @@ async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKin
  * Runs the session loop in the foreground until stopped. Returns once the
  * session is live, so a caller can report the phone URL before the loop ends.
  */
-export async function runConnector(config: ResolvedConnectorConfig): Promise<RunHandle> {
-  const engine = selectEngine(config);
+export async function runConnector(
+  config: ResolvedConnectorConfig,
+  engine: Engine = selectEngine(config),
+): Promise<RunHandle> {
   // Before a relay session exists: an Engine that can never run should fail
   // here, with its own message, rather than after a phone has paired.
   await engine.verify();

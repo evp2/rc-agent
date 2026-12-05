@@ -185,22 +185,22 @@ type LegacyConnectorState = Omit<ConnectorState, "engine"> & {
 };
 
 /**
- * Whether a restarting connector may resume from `previous`. State belonging
- * to a different relay, project directory or Engine is ignored rather than
+ * Whether a restarting connector may try to resume from `previous`. State
+ * belonging to a different project directory or Engine is ignored rather than
  * trusted -- a config edit should not silently reattach the connector to a
  * session, or a Conversation, created under the old settings.
+ *
+ * A different relay address is not grounds to ignore it: the resume is tried
+ * at the current address, and whether the session survives is the relay's
+ * call, not the address's. A relay that moved still holds it; a genuinely
+ * different relay answers that it is unknown, and the connector rotates.
  */
 export function isReusableState(
   previous: ConnectorState | undefined,
-  config: { relayBaseUrl: string; projectDir: string },
+  config: { projectDir: string },
   engine: EngineKind,
 ): previous is ConnectorState {
-  return (
-    !!previous &&
-    previous.relayBaseUrl === config.relayBaseUrl &&
-    previous.projectDir === config.projectDir &&
-    previous.engine === engine
-  );
+  return !!previous && previous.projectDir === config.projectDir && previous.engine === engine;
 }
 
 /**
