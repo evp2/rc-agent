@@ -15,6 +15,8 @@ export interface Engine {
   readonly capabilities: {
     /** Whether `steer()` truncates the running Turn at its next tool-call boundary rather than merely queueing behind it. */
     steer: boolean;
+    /** Whether the Engine takes the Connector's Memory (`remember`, `forget` and the startup text) rather than keeping its own. */
+    memory: boolean;
   };
   /**
    * Checks the Engine can run at all -- at least that someone is signed in --

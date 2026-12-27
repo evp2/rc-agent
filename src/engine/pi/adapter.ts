@@ -68,7 +68,7 @@ type PiModel = NonNullable<AgentSession["model"]>;
 
 export class PiEngine implements Engine {
   readonly kind = "pi" as const;
-  readonly capabilities = { steer: true };
+  readonly capabilities = { steer: true, memory: true };
   private readonly createModelRuntime: () => Promise<ModelRuntime>;
   private readonly renewal: CredentialRenewal | undefined;
 

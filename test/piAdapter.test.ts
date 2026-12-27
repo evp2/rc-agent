@@ -252,6 +252,10 @@ test("PiEngine: a Command stopped while queued never reaches Pi, and the next on
   await session.close();
 });
 
+test("PiEngine: takes the Connector's Memory", () => {
+  assert.equal(piEngineOn([]).engine.capabilities.memory, true);
+});
+
 const STEER = "Stop the remaining steps. Reply with just the word PINEAPPLE.";
 
 test("PiEngine: a Steer lets the running tool call finish, then cuts the Turn there and runs the Steer next", async () => {

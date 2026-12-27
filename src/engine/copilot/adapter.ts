@@ -1375,7 +1375,7 @@ function addUsage(
  */
 export class CopilotEngine implements Engine {
   readonly kind = "copilot" as const;
-  readonly capabilities = { steer: true };
+  readonly capabilities = { steer: true, memory: true };
   private runtime: Promise<CopilotRuntime> | undefined;
 
   constructor(private readonly deps: CopilotEngineDeps) {}

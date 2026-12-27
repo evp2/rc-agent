@@ -77,6 +77,7 @@ const harness: EngineGuaranteeHarness = {
   makeRememberEngine: () => {
     let seen: ConnectorToolResult | undefined;
     const engine = new FakeEngine({
+      capabilities: { memory: true },
       handlerFor: () => async (ctx) => {
         const outcome = await ctx.remember(REMEMBER_CALL);
         seen = outcome.saved
@@ -91,6 +92,7 @@ const harness: EngineGuaranteeHarness = {
   makeForgetEngine: () => {
     let seen: ConnectorToolResult | undefined;
     const engine = new FakeEngine({
+      capabilities: { memory: true },
       handlerFor: () => async (ctx) => {
         const outcome = await ctx.forget(FORGET_CALL);
         seen = outcome.forgotten ? { text: forgottenText(FORGET_CALL.scope, outcome.index), isError: false } : { text: outcome.reason, isError: true };
@@ -103,6 +105,7 @@ const harness: EngineGuaranteeHarness = {
   makeStartupTextEngine: () => {
     let seen: string | undefined;
     const engine = new FakeEngine({
+      capabilities: { memory: true },
       handlerFor: () => async (ctx) => {
         seen = ctx.startupText;
         return { outcome: "success" };

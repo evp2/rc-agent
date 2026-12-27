@@ -233,7 +233,7 @@ export async function runConnector(
     onArchiveFile: (file, signal) => archiveFile(ctx, file, signal),
     onListSiblings: () => listSiblings(ctx),
     onSendDispatch: (dispatch) => sendDispatch(ctx, dispatch),
-    ...(engine.kind === "pi" || engine.kind === "copilot" ? memoryOptions(config.projectDir) : {}),
+    ...(engine.capabilities.memory ? memoryOptions(config.projectDir) : {}),
   });
 
   ctx = {
