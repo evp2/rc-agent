@@ -4,7 +4,7 @@ What an Adapter must provide so that the Connector can drive a new Engine, and w
 
 `src/engine/types.ts` is the authority on shape: names, parameters and fields. The shared guarantee suite, `runEngineGuaranteeSuite`, is the authority on behaviour. This document states the rules and the reasons that neither one spells out.
 
-The worked example is the fake Engine in `src/engine/fakeEngine.ts`. It implements this interface with no SDK behind it. Only what happens inside a Turn is scripted, by the test that uses it.
+The worked example is the fake Engine in `src/engine/fakeEngine.ts`. It implements this interface with no SDK behind it. The test that uses it scripts what the Engine announces and what each Turn does; the queue, Steer, Stop, Kill and event stream are real.
 
 ## Terms
 
