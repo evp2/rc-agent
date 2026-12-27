@@ -175,20 +175,18 @@ The Engine asks the human through `onQuestion`, which resolves with the answer. 
 
 #### 6. Context percentage
 
-The Adapter computes it, as a whole number, against the Engine's own limit. The Connector compares it with a configured threshold to decide when to warn the human. **None of these rules is enforced.**
+The Adapter computes it, as a whole number, against the Engine's own limit. The Connector compares it with a configured threshold to decide when to warn the human.
 
-- It is attached to a `turn_ended` whose outcome is `success`, when the Engine has a reading.
-- It is attached to `compacted`, when the Engine has a reading taken after the compaction.
-- It is left out when there is no such reading. An out-of-date number could raise a false warning.
+- It is attached to a `turn_ended` whose outcome is `success`, when the Engine has a reading. Test: `a successful Turn ends with the Context percentage, against the Engine's own limit`.
+- It is attached to `compacted`, when the Engine has a reading taken after the compaction. Test: `a compaction carries the Context percentage when the Engine knows it, and never the one from before`.
+- It is left out when there is no such reading. An out-of-date number could raise a false warning. The same test covers `compacted`. The `turn_ended` case is **not enforced**.
 
 #### 7. Local commands
 
-**None of these rules is enforced.**
-
-- A Local command arrives through `send` as text, such as `/compact`, and runs as an ordinary paired Turn with `cause: "command"`. If the SDK would hand that text to the model instead, the Adapter recognises it and runs the command itself.
-- `/compact` works on every Engine, because Auto-compact sends it. If the SDK has no such command, the Adapter supplies one.
-- A Local command passed to `steer` is not given to the model as a prompt. The Adapter runs it, or throws so that it is queued.
-- `menu` lists only commands that the Engine can run from the phone. A command that needs the SDK's own terminal is left out.
+- A Local command arrives through `send` as text, such as `/compact`, and runs as an ordinary paired Turn with `cause: "command"`. If the SDK would hand that text to the model instead, the Adapter recognises it and runs the command itself. Test: `a Local command sent as text runs as one ordinary paired Turn, and the menu lists it`.
+- `/compact` works on every Engine, because Auto-compact sends it. If the SDK has no such command, the Adapter supplies one. **Not enforced.**
+- A Local command passed to `steer` is not given to the model as a prompt. The Adapter runs it, or throws so that it is queued. **Not enforced.**
+- `menu` lists only commands that the Engine can run from the phone. A command that needs the SDK's own terminal is left out. **Not enforced**, except that the same test checks that the menu lists the command it runs.
 
 ## Required when the callback is supplied
 
