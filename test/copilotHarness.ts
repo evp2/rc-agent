@@ -12,6 +12,7 @@ import {
   ARCHIVE_FILE_CALL,
   FORGET_CALL,
   LIST_SIBLINGS_CALL,
+  QUESTION_CALL,
   REMEMBER_CALL,
   SEND_DISPATCH_CALL,
   SHOW_IMAGE_CALL,
@@ -85,6 +86,33 @@ export const copilotHarness: EngineGuaranteeHarness = {
         },
       }),
     );
+  },
+
+  makeQuestionEngine: () => {
+    const { toolUseId, questions } = QUESTION_CALL;
+    const [{ question, options }] = questions;
+    const choices = options.map((o) => o.label);
+    let answer: string | undefined;
+    const runtime = new FakeCopilotRuntime({
+      ...hangsUntilAborted,
+      onSend: (s) => {
+        s.emit([
+          event("user.message", { content: "go", delivery: "idle" }),
+          event("assistant.turn_start", { turnId: "0" }),
+          event("tool.execution_start", { toolCallId: toolUseId, toolName: "ask_user", arguments: { question, choices } }),
+        ]);
+        setImmediate(async () => {
+          const reply = await s.ask({ question, choices, allowFreeform: true }).catch(() => undefined);
+          if (!reply) return;
+          answer = reply.answer;
+          s.emit([
+            event("tool.execution_complete", { toolCallId: toolUseId, success: true, result: { content: answer } }),
+            ...simpleTurn("done").slice(2),
+          ]);
+        });
+      },
+    });
+    return { engine: engineOn(runtime), answerText: () => answer };
   },
 
   makeShowImageEngine: () => {

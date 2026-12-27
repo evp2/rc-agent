@@ -25,6 +25,7 @@ const REQUIRED_HOOKS: Record<Hook, "always" | "memory"> = {
   makeBackgroundTaskEngine: "always",
   killsBackgroundTasks: "always",
   makeWakingBackgroundTaskEngine: "always",
+  makeQuestionEngine: "always",
   makeShowImageEngine: "always",
   makeArchiveFileEngine: "always",
   makeListSiblingsEngine: "always",

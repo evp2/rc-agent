@@ -18,6 +18,7 @@ import type { EngineAnswer, EngineEvent, EngineQuestion } from "../src/engine/ty
 import {
   ARCHIVE_FILE_CALL,
   FORGET_CALL,
+  QUESTION_CALL,
   REMEMBER_CALL,
   runEngineGuaranteeSuite,
   SEND_DISPATCH_CALL,
@@ -82,6 +83,17 @@ const harness: EngineGuaranteeHarness = {
           ? sayAndFinish("it finished")
           : startBackgroundTaskAndFinish("bg-1", new Promise((resolve) => setTimeout(resolve, 20))),
     }),
+
+  makeQuestionEngine: () => {
+    let answer: string | undefined;
+    const engine = new FakeEngine({
+      handlerFor: () => async (ctx) => {
+        answer = JSON.stringify((await ctx.ask(QUESTION_CALL)).answers);
+        return { outcome: "success" };
+      },
+    });
+    return { engine, answerText: () => answer };
+  },
 
   makeShowImageEngine: () => toolCallingEngine((ctx) => ctx.showImage(SHOW_IMAGE_CALL)),
 
