@@ -23,8 +23,15 @@ import type {
   RememberOutcome,
   ShowImageOutcome,
 } from "./types";
-import { DISPATCH_HELD, siblingsText } from "./dispatchTools";
-import { forgottenText, rememberedText } from "./memoryTools";
+import { archivedText, forwardArchiveFile } from "./archiveFileTool";
+import { DISPATCH_HELD, forwardListSiblings, forwardSendDispatch, siblingsText } from "./dispatchTools";
+import { forgottenText, forwardForget, forwardRemember, rememberedText } from "./memoryTools";
+import { forwardShowImage, IMAGE_SHOWN } from "./showImageTool";
+
+export interface FakeToolResult {
+  text: string;
+  isError: boolean;
+}
 
 /** What a scripted Turn's body can do and observe, handed to a {@link FakeTurnHandler}. */
 export interface FakeTurnContext {
@@ -49,6 +56,8 @@ export interface FakeTurnContext {
   remember(memory: EngineMemory): Promise<RememberOutcome>;
   /** Like {@link showImage}, for a `forget` call and `onForget`. */
   forget(forget: EngineForget): Promise<ForgetOutcome>;
+  /** What the model was handed back for this Turn's latest connector tool call. */
+  readonly lastToolResult: FakeToolResult | undefined;
   /** The memory text the session was opened with, as the model would have been given it. */
   readonly startupText: string | undefined;
   /**
@@ -101,6 +110,8 @@ export interface FakeEngineScript {
   menu?: { skills: SkillInfo[]; localCommands: SkillInfo[] };
   /** Chosen once per Turn, by its cause and (for a Command or a Steer) its text. */
   handlerFor(cause: "command" | "steer" | "engine", text: string | undefined): FakeTurnHandler;
+  /** Whether a Background task that finishes on its own starts a Turn with cause `"engine"`. A killed or stopped one never does. */
+  wakesOnSettle?: boolean;
   /**
    * Runs inside the Turn a Steer is truncating, after the Steer lands and
    * before that Turn ends -- widening the window between the Engine taking a
@@ -109,6 +120,8 @@ export interface FakeEngineScript {
    */
   beforeSteerConfirm?: (ctx: FakeTurnContext, steeredText: string) => Promise<void>;
 }
+
+type TaskStarted = Extract<EngineEvent, { type: "task_started" }>;
 
 type QueueEntry = { kind: "command"; text: string; stopped?: boolean } | { kind: "engine" };
 
@@ -131,6 +144,7 @@ export interface FakeEngineSession extends EngineSession {
 class TurnController implements FakeTurnContext {
   /** The Steer this Turn took, if any -- at most one: the Steer's own Turn replaces this one. */
   steeredText: string | undefined;
+  lastToolResult: FakeToolResult | undefined;
   private readonly steerWaiters: ((text: string) => void)[] = [];
   stopped = false;
   private readonly stopWaiters: (() => void)[] = [];
@@ -235,6 +249,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
   private running = true;
   private currentTurn: TurnController | undefined;
   private pendingQuestion: PendingQuestion | undefined;
+  private readonly liveTasks = new Map<string, TaskStarted>();
   private readonly pumpPromise: Promise<void>;
   private wake: (() => void) | undefined;
 
@@ -251,8 +266,18 @@ class FakeEngineSessionImpl implements FakeEngineSession {
     return this.outbox;
   }
 
+  /** Drops a settle for a task that isn't live: a script's own settle can arrive after a Kill or Stop. */
   pushEvent(event: EngineEvent): void {
+    if (event.type === "task_started") this.liveTasks.set(event.taskId, event);
+    if (event.type === "task_settled" && !this.liveTasks.delete(event.taskId)) return;
     this.outbox.push(event);
+    if (event.type === "task_settled" && event.status !== "stopped" && this.script.wakesOnSettle) this.triggerEngineTurn();
+  }
+
+  private settleStopped(taskId: string): void {
+    const task = this.liveTasks.get(taskId);
+    if (!task) return;
+    this.pushEvent({ type: "task_settled", taskId, toolUseId: task.toolUseId, status: "stopped", ambient: task.ambient });
   }
 
   askQuestion(question: EngineQuestion, turn: TurnController): Promise<EngineAnswer> {
@@ -273,8 +298,8 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       image.toolUseId,
       "show_image",
       { path: image.path, ...(image.caption !== undefined ? { caption: image.caption } : {}) },
-      (signal) => onShowImage(image, signal),
-      (outcome) => (outcome.shown ? { text: "shown", isError: false } : { text: outcome.reason, isError: true }),
+      (signal) => forwardShowImage(onShowImage, image, signal),
+      (outcome) => (outcome.shown ? { text: IMAGE_SHOWN, isError: false } : { text: outcome.reason, isError: true }),
     );
   }
 
@@ -286,8 +311,9 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       file.toolUseId,
       "archive_file",
       { path: file.path },
-      (signal) => onArchiveFile(file, signal),
-      (outcome) => (outcome.archived ? { text: "archived", isError: false } : { text: outcome.reason, isError: true }),
+      (signal) => forwardArchiveFile(onArchiveFile, file, signal),
+      (outcome) =>
+        outcome.archived ? { text: archivedText(outcome.filename, outcome.byteLength), isError: false } : { text: outcome.reason, isError: true },
     );
   }
 
@@ -299,7 +325,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       `fake-list-siblings-${randomUUID()}`,
       "list_siblings",
       {},
-      (signal) => onListSiblings(signal),
+      (signal) => forwardListSiblings(onListSiblings, signal),
       (outcome) => ("siblings" in outcome ? { text: siblingsText(outcome.siblings), isError: false } : { text: outcome.reason, isError: true }),
     );
   }
@@ -312,7 +338,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       `fake-send-dispatch-${randomUUID()}`,
       "send_dispatch",
       { to: dispatch.to, text: dispatch.text },
-      (signal) => onSendDispatch(dispatch, signal),
+      (signal) => forwardSendDispatch(onSendDispatch, dispatch, signal),
       (outcome) => (outcome.sent ? { text: DISPATCH_HELD, isError: false } : { text: outcome.reason, isError: true }),
     );
   }
@@ -325,7 +351,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       memory.toolUseId,
       "remember",
       { scope: memory.scope, name: memory.name, description: memory.description, content: memory.content },
-      (signal) => onRemember(memory, signal),
+      (signal) => forwardRemember(onRemember, memory, signal),
       (outcome) =>
         outcome.saved ? { text: rememberedText(memory.scope, outcome.index, outcome.replaced), isError: false } : { text: outcome.reason, isError: true },
     );
@@ -339,7 +365,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
       forget.toolUseId,
       "forget",
       { scope: forget.scope, name: forget.name },
-      (signal) => onForget(forget, signal),
+      (signal) => forwardForget(onForget, forget, signal),
       (outcome) => (outcome.forgotten ? { text: forgottenText(forget.scope, outcome.index), isError: false } : { text: outcome.reason, isError: true }),
     );
   }
@@ -351,14 +377,15 @@ class FakeEngineSessionImpl implements FakeEngineSession {
     name: string,
     input: Record<string, unknown>,
     run: (signal: AbortSignal) => Promise<O>,
-    result: (outcome: O) => { text: string; isError: boolean },
+    result: (outcome: O) => FakeToolResult,
   ): Promise<O> {
     this.outbox.push({ type: "tool_use", toolUseId, name, input });
     const abortController = new AbortController();
     if (turn.stopped) abortController.abort();
     else void turn.waitForStop().then(() => abortController.abort());
     const outcome = await run(abortController.signal);
-    this.outbox.push({ type: "tool_result", toolUseId, ...result(outcome) });
+    turn.lastToolResult = result(outcome);
+    this.outbox.push({ type: "tool_result", toolUseId, ...turn.lastToolResult });
     return outcome;
   }
 
@@ -376,6 +403,11 @@ class FakeEngineSessionImpl implements FakeEngineSession {
   }
 
   stop(): void {
+    for (const taskId of [...this.liveTasks.keys()]) this.settleStopped(taskId);
+    this.endTurns();
+  }
+
+  private endTurns(): void {
     this.currentTurn?.markStopped();
     this.pendingQuestion?.abortController.abort();
     // A Stop ends queued Commands too, each reported as a Turn that started
@@ -388,17 +420,17 @@ class FakeEngineSessionImpl implements FakeEngineSession {
     }
   }
 
-  async killTask(): Promise<void> {
-    // The fake tracks no per-task lifecycle beyond what a handler chooses to
-    // emit, so killing one is a no-op here -- idempotent by construction.
+  async killTask(taskId: string): Promise<void> {
+    this.settleStopped(taskId);
   }
 
   async close(): Promise<void> {
     this.running = false;
     // A handler that doesn't watch `waitForStop()` could otherwise hold this
     // open forever -- close() ending the whole session is a stronger promise
-    // than stop() ending one Turn, so it implies one.
-    this.stop();
+    // than stop() ending one Turn, so it ends them all. Live Background tasks
+    // stay unsettled: the next start reports them interrupted.
+    this.endTurns();
     this.wake?.();
     await this.pumpPromise;
     this.outbox.close();
