@@ -125,12 +125,27 @@ test("a Kill from the phone reaches the Engine session once, between Turns too",
       killed.push(taskId);
     },
   };
+  h.ctx.runningTasks.push({ task_id: "bg-1", tool_use_id: "tu-1", description: "long build" });
   h.relay.getSession = async () => ({ kill_task: { task_id: "bg-1", requested_at: "2026-01-01T00:00:00.000Z" } });
 
   await checkKillRequest(h.ctx);
   await checkKillRequest(h.ctx);
 
   assert.deepEqual(killed, ["bg-1"]);
+  await h.close();
+});
+
+test("the Kill watcher sends no request while no Background task is running", async () => {
+  const h = await makeTurnHarness();
+  let polled = 0;
+  h.relay.getSession = async () => {
+    polled++;
+    return {};
+  };
+
+  await checkKillRequest(h.ctx);
+
+  assert.equal(polled, 0);
   await h.close();
 });
 

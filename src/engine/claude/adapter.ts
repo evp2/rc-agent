@@ -738,7 +738,7 @@ class ClaudeEngineSession implements EngineSession {
  */
 export class ClaudeEngine implements Engine {
   readonly kind = "claude" as const;
-  readonly capabilities = { steer: true };
+  readonly capabilities = { steer: true, memory: false };
 
   constructor(private readonly deps: ClaudeEngineDeps) {}
 

@@ -5,128 +5,21 @@ import {
   FakeEngine,
   askAndFinish,
   compactAndFinish,
-  failWith,
   hangUntilStopped,
   sayAndFinish,
   startBackgroundTaskAndFinish,
   useToolAndFinish,
   type FakeEngineSession,
 } from "../src/engine/fakeEngine.ts";
-import { archivedText } from "../src/engine/archiveFileTool.ts";
-import { forgottenText, rememberedText } from "../src/engine/memoryTools.ts";
-import { IMAGE_SHOWN } from "../src/engine/showImageTool.ts";
 import type { EngineAnswer, EngineEvent, EngineQuestion } from "../src/engine/types.ts";
-import {
-  ARCHIVE_FILE_CALL,
-  FORGET_CALL,
-  REMEMBER_CALL,
-  runEngineGuaranteeSuite,
-  SHOW_IMAGE_CALL,
-  type ConnectorToolResult,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+import { runEngineGuaranteeSuite } from "./engineGuaranteeSuite.ts";
+import { fakeHarness } from "./fakeHarness.ts";
 
 function noQuestionsExpected() {
   return () => new Promise<EngineAnswer>(() => undefined);
 }
 
-const harness: EngineGuaranteeHarness = {
-  makeSimpleEngine: () =>
-    new FakeEngine({ handlerFor: () => sayAndFinish("hi") }),
-
-  makeErroringEngine: () =>
-    new FakeEngine({ handlerFor: () => failWith("boom") }),
-
-  makeHangingEngine: () =>
-    new FakeEngine({ handlerFor: () => hangUntilStopped() }),
-
-  makeQueueingEngine: () =>
-    new FakeEngine({
-      handlerFor: (_cause, text) => sayAndFinish(text === "second" ? "second done" : "first done"),
-    }),
-
-  makeSteerableEngine: () =>
-    new FakeEngine({
-      handlerFor: (cause) => (cause === "steer" ? sayAndFinish("corrected") : hangUntilStopped()),
-    }),
-
-  makeBackgroundTaskEngine: () =>
-    new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        ctx.emit({ type: "task_started", taskId: "bg-1", description: "a long job", ambient: false });
-        await ctx.waitForStop();
-        // Mirrors a real Engine, whose abort kills its Background children
-        // too -- with no further event ever coming from them on its own.
-        ctx.emit({ type: "task_settled", taskId: "bg-1", status: "stopped", ambient: false });
-        return { outcome: "stopped" };
-      },
-    }),
-
-  makeShowImageEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.showImage(SHOW_IMAGE_CALL);
-        seen = outcome.shown ? { text: IMAGE_SHOWN, isError: false } : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
-
-  makeRememberEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.remember(REMEMBER_CALL);
-        seen = outcome.saved
-          ? { text: rememberedText(REMEMBER_CALL.scope, outcome.index, outcome.replaced), isError: false }
-          : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
-
-  makeForgetEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.forget(FORGET_CALL);
-        seen = outcome.forgotten ? { text: forgottenText(FORGET_CALL.scope, outcome.index), isError: false } : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
-
-  makeStartupTextEngine: () => {
-    let seen: string | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        seen = ctx.startupText;
-        return { outcome: "success" };
-      },
-    });
-    return { engine, startupText: () => seen };
-  },
-
-  makeArchiveFileEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.archiveFile(ARCHIVE_FILE_CALL);
-        seen = outcome.archived
-          ? { text: archivedText(outcome.filename, outcome.byteLength), isError: false }
-          : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
-};
-
-runEngineGuaranteeSuite("FakeEngine", harness);
+runEngineGuaranteeSuite("FakeEngine", fakeHarness);
 
 test("FakeEngine: a Question is answered through onQuestion and the Turn continues", async () => {
   const question: EngineQuestion = {

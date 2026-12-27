@@ -1,4 +1,8 @@
-import type { Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
+import assert from "node:assert/strict";
+
+import type { McpSdkServerConfigWithInstance, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { AsyncQueue } from "../src/asyncQueue.ts";
 import type { ClaudeEngineDeps } from "../src/engine/claude/adapter.ts";
@@ -79,6 +83,10 @@ export function compactBoundary(): SDKMessage {
   } as unknown as SDKMessage;
 }
 
+export function localCommandOutput(content: string): SDKMessage {
+  return { type: "system", subtype: "local_command_output", content } as unknown as SDKMessage;
+}
+
 export function taskStarted(taskId = "task-1"): SDKMessage {
   return {
     type: "system",
@@ -99,6 +107,10 @@ export function taskNotification(taskId = "task-1", status: "completed" | "faile
     summary: "a long-running background task",
     output_file: "",
   } as unknown as SDKMessage;
+}
+
+export function userMessageText({ message: { content } }: SDKUserMessage): string {
+  return typeof content === "string" ? content : content.map((c) => (c.type === "text" ? c.text : "")).join("");
 }
 
 /**
@@ -175,11 +187,7 @@ export function scriptedQuery(
       streamInput: async (stream: AsyncIterable<SDKUserMessage>) => {
         if (opts.streamInputThrows) throw opts.streamInputThrows;
         for await (const m of stream) {
-          const content = (m.message as { content?: unknown }).content;
-          const text =
-            typeof content === "string"
-              ? content
-              : ((content as { text?: string }[] | undefined)?.[0]?.text ?? "");
+          const text = userMessageText(m);
           streamed.push(text);
           opts.onStreamInput?.(text, (msg) => injected.push(msg));
         }
@@ -198,4 +206,16 @@ export function scriptedQuery(
     return q as unknown as Query;
   };
   return { query, streamed };
+}
+
+/** An MCP client connected to the in-process server the adapter handed the SDK in `options`. */
+export async function connectToConnectorToolsServer(options: Options | undefined): Promise<Client> {
+  const servers = Object.values(options?.mcpServers ?? {});
+  const server = servers.find((s): s is McpSdkServerConfigWithInstance => s.type === "sdk");
+  assert.ok(server, "an in-process MCP server was handed to the SDK");
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.instance.connect(serverTransport);
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(clientTransport);
+  return client;
 }

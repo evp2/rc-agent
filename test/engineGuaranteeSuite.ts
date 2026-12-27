@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { archivedText } from "../src/engine/archiveFileTool.ts";
+import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
 import { DISPATCH_HELD, siblingsText } from "../src/engine/dispatchTools.ts";
 import { forgetUnknownText, forgottenText, memoryFolderUnavailableText, memoryTooLargeText, rememberedText } from "../src/engine/memoryTools.ts";
 import { createMemoryStore } from "../src/memory/store.ts";
@@ -23,6 +24,7 @@ import type {
   EngineImage,
   EngineMemory,
   EngineQuestion,
+  EngineSession,
   ForgetOutcome,
   ListSiblingsOutcome,
   RememberOutcome,
@@ -31,12 +33,21 @@ import type {
 } from "../src/engine/types.ts";
 import { IMAGE_SHOWN } from "../src/engine/showImageTool.ts";
 
+export const QUESTION_CALL: EngineQuestion = {
+  toolUseId: "question-1",
+  questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }],
+};
+
+const [ASKED] = QUESTION_CALL.questions;
+const CHOSEN = ASKED.options[1].label;
+const QUESTION_ANSWER: EngineAnswer = { answers: { [ASKED.question]: CHOSEN } };
+
 /** The `show_image` call every {@link EngineGuaranteeHarness.makeShowImageEngine} Turn makes. */
-export const SHOW_IMAGE_CALL: EngineImage = {
+export const SHOW_IMAGE_CALL = {
   toolUseId: "show-image-1",
   path: "/tmp/shot.png",
   caption: "the login page",
-};
+} satisfies EngineImage;
 
 /** The `archive_file` call every {@link EngineGuaranteeHarness.makeArchiveFileEngine} Turn makes. */
 export const ARCHIVE_FILE_CALL: EngineFile = {
@@ -82,12 +93,6 @@ const DISPATCH_COMMAND: CommandRecord = {
 /** The startup text every {@link EngineGuaranteeHarness.makeStartupTextEngine} session is opened with. */
 export const STARTUP_TEXT = "Memories you can open:\n- commit-style: How the person likes commits";
 
-/** What the SDK was handed back for a connector tool call, reduced to what every Engine's tool result carries. */
-export interface ConnectorToolResult {
-  text: string;
-  isError: boolean;
-}
-
 /**
  * What a test harness supplies so the suite can drive each guarantee against
  * a real Engine instance, without knowing anything about which adapter it
@@ -109,6 +114,14 @@ export interface EngineGuaranteeHarness {
   makeBackgroundTaskEngine?(): Engine;
   killsBackgroundTasks?: boolean;
   makeWakingBackgroundTaskEngine?(): Engine;
+  /** `percentage` is the scripted token use against the SDK's own limit, rounded. */
+  makeContextPercentageEngine?(): { engine: Engine; percentage: number };
+  /** Only the last prompt's Turn compacts. A percentage is undefined where the SDK reports no reading. */
+  makeCompactingEngine?(): { engine: Engine; prompts: string[]; compacted: number | undefined; ended: number | undefined };
+  /** The model must reply if the command reaches it as a prompt, or the suite can't tell that it did. */
+  makeLocalCommandEngine?(): { engine: Engine; command: string };
+  /** The model asks {@link QUESTION_CALL}. `answerText()` is what the SDK got back, undefined if no Answer. */
+  makeQuestionEngine?(): { engine: Engine; answerText(): string | undefined };
   /**
    * A Turn whose model calls `show_image` as {@link SHOW_IMAGE_CALL}, the
    * way the Engine's SDK really would, then finishes once the call has
@@ -141,6 +154,7 @@ function openOptions(
     onArchiveFile?: (file: EngineFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>;
     onListSiblings?: (signal: AbortSignal) => Promise<ListSiblingsOutcome>;
     onSendDispatch?: (dispatch: EngineDispatch, signal: AbortSignal) => Promise<SendDispatchOutcome>;
+    onQuestion?: (question: EngineQuestion, signal: AbortSignal) => Promise<EngineAnswer>;
   } = {},
 ): {
   projectDir: string;
@@ -156,12 +170,27 @@ function openOptions(
 } {
   return {
     projectDir: "/tmp/engine-guarantee-suite",
-    ...overrides,
     onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    ...overrides,
   };
 }
 
 const TIMED_OUT = Symbol("timed out");
+
+async function nextWithin(
+  iterator: AsyncIterator<EngineEvent>,
+  collected: EngineEvent[],
+  timeoutMs: number,
+): Promise<IteratorResult<EngineEvent>> {
+  const result = await Promise.race([
+    iterator.next(),
+    new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), timeoutMs)),
+  ]);
+  if (result === TIMED_OUT) {
+    throw new Error(`timed out waiting for the next event; collected so far: ${JSON.stringify(collected)}`);
+  }
+  return result;
+}
 
 /** Pulls from `iterator` until `predicate` matches an event, returning everything read (inclusive). Throws on timeout so a broken invariant fails fast rather than hanging the suite. */
 async function readUntil(
@@ -171,16 +200,22 @@ async function readUntil(
 ): Promise<EngineEvent[]> {
   const collected: EngineEvent[] = [];
   for (;;) {
-    const result = await Promise.race([
-      iterator.next(),
-      new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), timeoutMs)),
-    ]);
-    if (result === TIMED_OUT) {
-      throw new Error(`timed out waiting for a matching event; collected so far: ${JSON.stringify(collected)}`);
-    }
+    const result = await nextWithin(iterator, collected, timeoutMs);
     if (result.done) throw new Error(`event stream ended before a matching event; collected: ${JSON.stringify(collected)}`);
     collected.push(result.value);
     if (predicate(result.value)) return collected;
+  }
+}
+
+async function closeAndDrain(session: EngineSession, iterator: AsyncIterator<EngineEvent>): Promise<EngineEvent[]> {
+  // An Adapter may drop events once closed, so a late duplicate gets time to arrive first.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await session.close();
+  const collected: EngineEvent[] = [];
+  for (;;) {
+    const result = await nextWithin(iterator, collected, 2000);
+    if (result.done) return collected;
+    collected.push(result.value);
   }
 }
 
@@ -196,22 +231,20 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     const session = await harness.makeSimpleEngine().open(openOptions());
     const it = session.events[Symbol.asyncIterator]();
     session.send("hello");
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 1);
     assert.equal(events.filter(turnEnded).length, 1);
-    await session.close();
   });
 
   test(`${name}: a Turn that fails still ends exactly once`, async () => {
     const session = await harness.makeErroringEngine().open(openOptions());
     const it = session.events[Symbol.asyncIterator]();
     session.send("do something risky");
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 1);
     const ends = events.filter(turnEnded);
     assert.equal(ends.length, 1);
     assert.equal(ends[0].outcome, "error");
-    await session.close();
   });
 
   test(`${name}: a Stopped Turn still ends exactly once`, async () => {
@@ -220,10 +253,9 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     session.send("keep going");
     await readUntil(it, turnStarted);
     session.stop();
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 0, "no further Turn started while stopping this one");
     assert.equal(events.filter(turnEnded).length, 1);
-    await session.close();
   });
 
   test(`${name}: Stop also ends a Command queued behind the stopped Turn, pairing its Turn as stopped`, async () => {
@@ -361,12 +393,136 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     session.send("start something and finish");
     const first = await readUntil(it, turnEnded);
     assert.equal(first.filter(turnStarted).length, 1);
-    const woken = await readUntil(it, turnEnded);
+    const woken = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     const starts = woken.filter(turnStarted);
     assert.equal(starts.length, 1, "exactly one Turn started by itself");
     assert.equal(starts[0].cause, "engine");
     assert.equal(woken.filter(turnEnded).length, 1);
     assert.ok(woken.findIndex(turnStarted) < woken.findIndex(turnEnded));
+  });
+
+  test(`${name}: a successful Turn ends with the Context percentage, against the Engine's own limit`, { skip: !harness.makeContextPercentageEngine }, async () => {
+    const { engine, percentage } = harness.makeContextPercentageEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("hello");
+    const [ended] = (await readUntil(it, turnEnded)).filter(turnEnded);
+    assert.equal(ended.outcome, "success");
+    assert.equal(ended.contextPercentage, percentage);
+    await session.close();
+  });
+
+  test(`${name}: a compaction carries the Context percentage when the Engine knows it, and never the one from before`, { skip: !harness.makeCompactingEngine }, async () => {
+    const { engine, prompts, compacted, ended } = harness.makeCompactingEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    const turns: EngineEvent[][] = [];
+    for (const prompt of prompts) {
+      session.send(prompt);
+      turns.push(await readUntil(it, turnEnded, 5000));
+    }
+    const [before, compacting] = turns.slice(-2);
+    assert.equal(typeof before.find(turnEnded)?.contextPercentage, "number", "there was a reading before the compaction");
+    const compactions = compacting.filter((e): e is Extract<EngineEvent, { type: "compacted" }> => e.type === "compacted");
+    assert.equal(compactions.length, 1);
+    assert.equal(compactions[0].contextPercentage, compacted);
+    const end = compacting.find(turnEnded);
+    assert.equal(end?.outcome, "success");
+    assert.equal(end?.contextPercentage, ended);
+    await session.close();
+  });
+
+  test(`${name}: a Local command sent as text runs as one ordinary paired Turn, and the menu lists it`, { skip: !harness.makeLocalCommandEngine }, async () => {
+    const { engine, command } = harness.makeLocalCommandEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    session.send(`/${command}`);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
+
+    const start = events.findIndex(turnStarted);
+    const turn = events.slice(start, events.findIndex(turnEnded) + 1);
+    assert.deepEqual(events.filter(turnStarted), [{ type: "turn_started", cause: "command" }]);
+    assert.deepEqual(events.filter(turnEnded).map((e) => e.outcome), ["success"]);
+    assert.ok(turn.some((e) => e.type === "status"), "the command's own output is inside its Turn");
+    assert.equal(events.some((e) => e.type === "assistant_text"), false, "it never went to the model as a prompt");
+    const menu = events.findLast((e) => e.type === "menu");
+    assert.ok(menu?.localCommands.some((c) => c.name === command), `the menu lists /${command}: ${JSON.stringify(menu)}`);
+  });
+
+  test(`${name}: a Question is asked inside its Turn, and the Answer lets the Turn continue`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine, answerText } = harness.makeQuestionEngine!();
+    const asked: EngineQuestion[] = [];
+    const events: EngineEvent[] = [];
+    let edgesWhileAsked: string[] = [];
+    const session = await engine.open(
+      openOptions({
+        onQuestion: async (question) => {
+          asked.push(question);
+          // Lets the reader below catch up with everything the Engine has emitted.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          edgesWhileAsked = events.filter((e) => turnStarted(e) || turnEnded(e)).map((e) => e.type);
+          return QUESTION_ANSWER;
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    await readUntil(it, (e) => {
+      events.push(e);
+      return turnEnded(e);
+    });
+    assert.deepEqual(asked, [QUESTION_CALL]);
+    assert.deepEqual(edgesWhileAsked, ["turn_started"], "the Turn had started, and stayed open for the Answer");
+    assert.ok(answerText()?.includes(CHOSEN), "the Answer went back to the SDK");
+    assert.equal(events.filter(turnEnded)[0].outcome, "success");
+    await session.close();
+  });
+
+  test(`${name}: the question tool produces no tool_use`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine } = harness.makeQuestionEngine!();
+    let asked = 0;
+    const session = await engine.open(
+      openOptions({
+        onQuestion: async () => {
+          asked++;
+          return QUESTION_ANSWER;
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    const events = await readUntil(it, turnEnded);
+    assert.equal(asked, 1);
+    assert.deepEqual(
+      events.filter((e) => e.type === "tool_use"),
+      [],
+    );
+    await session.close();
+  });
+
+  test(`${name}: Stop aborts a pending Question's signal, and its Turn ends as stopped`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine } = harness.makeQuestionEngine!();
+    let signal: AbortSignal | undefined;
+    const session = await engine.open(
+      openOptions({
+        onQuestion: (_question, given) => {
+          signal = given;
+          return new Promise<EngineAnswer>((_resolve, reject) => {
+            given.addEventListener("abort", () => reject(new Error("turn stopped")), { once: true });
+            setImmediate(() => session.stop());
+          });
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    const events = await readUntil(it, turnEnded);
+    assert.ok(signal, "the Question was asked");
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(
+      events.filter(turnEnded).map((e) => e.outcome),
+      ["stopped"],
+    );
     await session.close();
   });
 

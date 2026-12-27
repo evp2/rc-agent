@@ -13,6 +13,8 @@ export const INTERRUPT_POLL_INTERVAL_MS = 1000;
  * can drive one check directly, exactly like {@link checkInterrupt}.
  */
 export async function checkKillRequest(ctx: SessionContext): Promise<void> {
+  // Liveness doesn't depend on this poll: the command poll and the in-Turn watchers already heartbeat.
+  if (ctx.runningTasks.length === 0) return;
   try {
     const session = await ctx.client.getSession({ heartbeat: true });
     const kill = session.kill_task;

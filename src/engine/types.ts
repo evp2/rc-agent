@@ -15,6 +15,8 @@ export interface Engine {
   readonly capabilities: {
     /** Whether `steer()` truncates the running Turn at its next tool-call boundary rather than merely queueing behind it. */
     steer: boolean;
+    /** Whether the Engine takes the Connector's Memory rather than keeping its own. */
+    memory: boolean;
   };
   /**
    * Checks the Engine can run at all -- at least that someone is signed in --
@@ -82,7 +84,7 @@ export interface OpenOptions {
 export interface EngineSession {
   /** One stream for the whole session. It ends only after `close()`. */
   readonly events: AsyncIterable<EngineEvent>;
-  /** Starts a Turn, or queues it behind the Turn already running (see invariants below). */
+  /** Starts a Turn, or queues it behind the Turn already running. */
   send(text: string): void;
   /** Streams a Command into the running Turn. Throws if it cannot be delivered. */
   steer(text: string): void;
@@ -198,34 +200,7 @@ export interface EngineUsage {
   costUsd?: number;
 }
 
-/**
- * Guarantees every adapter meets, checked once by the shared guarantee suite
- * and relied on everywhere above the seam:
- *
- * 1. **Turn pairing.** Every `turn_started` is followed by exactly one
- *    `turn_ended`, including after `stop()`, an SDK error, or the
- *    underlying process dying.
- * 2. **Queueing, and Turns the Engine starts itself.** `send()` is legal at
- *    any time. If a Turn is already running, the text queues and starts
- *    after it, in FIFO order. An Engine may also start a Turn with no
- *    `send()` at all (`cause: "engine"`) -- the connector holds no Command
- *    claim for such a Turn, but a Stop still reaches it.
- * 3. **Steering.** `steer()` is legal only between a `turn_started` and its
- *    `turn_ended`, and only when `capabilities.steer` is true. A delivered
- *    Steer shows up as `turn_ended` followed by `turn_started { cause:
- *    "steer" }`. If `steer()` throws, the Steer never reached the Engine.
- * 4. **Conversation.** `open({ resume })` never throws because a
- *    conversation is missing -- it opens a fresh one and emits `conversation
- *    { resumed: false, lostPrevious: true }`. It does throw for auth,
- *    licence, or managed-settings failures.
- * 5. **Questions.** `onQuestion` is called only inside a Turn, at most once
- *    at a time. The Engine emits no `tool_use` for its own question tool.
- * 6. **Context percentage.** It is computed inside the adapter and attached
- *    to `turn_ended` and `compacted`, each against the Engine's own limit.
- * 7. **Local commands.** A Local command sent as text runs through `send()`
- *    on every Engine and produces a normal `turn_started` … `turn_ended`.
- *    The `menu` event lists only commands the Engine can actually run.
- */
+/** The Engine contract states the guarantees every Adapter meets. */
 export type EngineEvent =
   | { type: "conversation"; id: string; resumed: boolean; lostPrevious?: boolean }
   | { type: "announce"; model: string; permissionMode: string }

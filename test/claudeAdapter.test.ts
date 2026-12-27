@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { HookInput, McpSdkServerConfigWithInstance, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { HookInput, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 import { ClaudeEngine, createClaudeEngine } from "../src/engine/claude/adapter.ts";
 import type { ClaudeProviderConfig } from "../src/provider.ts";
@@ -23,139 +22,25 @@ import type {
 import {
   assistantText,
   compactBoundary,
+  connectToConnectorToolsServer,
   init,
   initWithSkills,
   result,
   scriptedQuery,
-  taskNotification,
-  taskStarted,
 } from "./claudeDoubles.ts";
-import {
-  ARCHIVE_FILE_CALL,
-  runEngineGuaranteeSuite,
-  SHOW_IMAGE_CALL,
-  type ConnectorToolResult,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+import { claudeHarness } from "./claudeHarness.ts";
+import { runEngineGuaranteeSuite } from "./engineGuaranteeSuite.ts";
 import { reactiveQuery } from "./engineReactiveQuery.ts";
 
 function noQuestionsExpected() {
   return () => new Promise<EngineAnswer>(() => undefined);
 }
 
-const harness: EngineGuaranteeHarness = {
-  makeSimpleEngine: () =>
-    new ClaudeEngine({ query: reactiveQuery({ subTurns: [[init(), assistantText("hi"), result()]] }), env: {} }),
+runEngineGuaranteeSuite("ClaudeEngine", claudeHarness);
 
-  makeErroringEngine: () =>
-    new ClaudeEngine({
-      query: scriptedQuery([init(), assistantText("working"), result()], {
-        throwAfter: { count: 2, error: new Error("subprocess exited") },
-      }).query,
-      env: {},
-    }),
-
-  makeHangingEngine: () =>
-    new ClaudeEngine({
-      query: scriptedQuery([init(), assistantText("working")], { staysOpenAfterDrain: true }).query,
-      env: {},
-    }),
-
-  makeQueueingEngine: () =>
-    new ClaudeEngine({
-      query: reactiveQuery({
-        subTurns: [
-          [init(), assistantText("first"), result()],
-          [init("sdk-2"), assistantText("second"), result()],
-        ],
-      }),
-      env: {},
-    }),
-
-  makeSteerableEngine: () =>
-    new ClaudeEngine({
-      query: reactiveQuery({
-        subTurns: [
-          [init(), assistantText("first")],
-          [init("sdk-2"), assistantText("corrected"), result()],
-        ],
-      }),
-      env: {},
-    }),
-
-  killsBackgroundTasks: true,
-  makeBackgroundTaskEngine: () =>
-    new ClaudeEngine({
-      query: reactiveQuery({
-        subTurns: [[init(), assistantText("starting"), taskStarted("bg-1")]],
-        hangAfterLast: true,
-      }),
-      env: {},
-    }),
-
-  makeWakingBackgroundTaskEngine: () =>
-    new ClaudeEngine({
-      query: reactiveQuery({
-        subTurns: [[init(), assistantText("starting"), taskStarted("bg-1"), result()]],
-        selfStarted: [taskNotification("bg-1"), init(), assistantText("it finished"), result()],
-        hangAfterLast: true,
-      }),
-      env: {},
-    }),
-
-  makeShowImageEngine: () => {
-    const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
-    return toolCallingEngine("show_image", toolUseId, { path, caption });
-  },
-
-  makeArchiveFileEngine: () => {
-    const { toolUseId, path } = ARCHIVE_FILE_CALL;
-    return toolCallingEngine("archive_file", toolUseId, { path });
-  },
-};
-
-/**
- * The model's call goes to the in-process MCP server the adapter handed the
- * SDK, over the same protocol the real CLI speaks to it, before the rest of
- * the Turn reaches the adapter.
- */
-function toolCallingEngine(
-  name: string,
-  toolUseId: string,
-  args: Record<string, unknown>,
-): { engine: ClaudeEngine; toolResult(): ConnectorToolResult | undefined } {
-  let seen: ConnectorToolResult | undefined;
-  let options: Options | undefined;
-  const calling = assistantText("calling the tool");
-  const { query } = scriptedQuery([init(), calling, assistantText("done"), result()], {
-    onOptions: (o) => {
-      options = o;
-    },
-    onYield: async (m) => {
-      if (m !== calling) return;
-      const client = await connectToConnectorToolsServer(options);
-      const reply = await client.callTool({ name, arguments: args, _meta: { "claudecode/toolUseId": toolUseId } });
-      await client.close();
-      const [first] = reply.content as { type: string; text?: string }[];
-      seen = { text: first?.text ?? "", isError: reply.isError === true };
-    },
-  });
-  return { engine: new ClaudeEngine({ query, env: {} }), toolResult: () => seen };
-}
-
-/** An MCP client connected to the in-process server the adapter handed the SDK in `options`. */
-async function connectToConnectorToolsServer(options: Options | undefined): Promise<Client> {
-  const servers = Object.values(options?.mcpServers ?? {});
-  const server = servers.find((s): s is McpSdkServerConfigWithInstance => s.type === "sdk");
-  assert.ok(server, "an in-process MCP server was handed to the SDK");
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await server.instance.connect(serverTransport);
-  const client = new Client({ name: "test", version: "0" });
-  await client.connect(clientTransport);
-  return client;
-}
-
-runEngineGuaranteeSuite("ClaudeEngine", harness);
+test("ClaudeEngine: keeps its own memory rather than taking the Connector's", () => {
+  assert.equal(claudeHarness.makeSimpleEngine().capabilities.memory, false);
+});
 
 const TIMED_OUT = Symbol("timed out");
 

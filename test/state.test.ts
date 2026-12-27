@@ -65,10 +65,10 @@ test("the Engine kind a state file records survives a round trip", () => {
   assert.equal(readState(projectDir, "copilot")?.engine, "copilot");
 });
 
-const config = { relayBaseUrl: "http://relay.test", projectDir };
+const config = { projectDir };
 const previous = { ...base, engine: "claude" as const };
 
-test("a state file for the same relay, project directory and Engine is reused", () => {
+test("a state file for the same project directory and Engine is reused", () => {
   assert.equal(isReusableState(previous, config, "claude"), true);
 });
 
@@ -76,8 +76,7 @@ test("a state file whose Engine kind differs from the config's is not reused", (
   assert.equal(isReusableState(previous, config, "copilot"), false);
 });
 
-test("a state file for a different relay or project directory is not reused", () => {
-  assert.equal(isReusableState(previous, { ...config, relayBaseUrl: "http://other.test" }, "claude"), false);
+test("a state file for a different project directory is not reused", () => {
   assert.equal(isReusableState(previous, { ...config, projectDir: "/elsewhere" }, "claude"), false);
 });
 
