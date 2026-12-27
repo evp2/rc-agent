@@ -157,6 +157,10 @@ async function connectToConnectorToolsServer(options: Options | undefined): Prom
 
 runEngineGuaranteeSuite("ClaudeEngine", harness);
 
+test("ClaudeEngine: keeps its own memory rather than taking the Connector's", () => {
+  assert.equal(harness.makeSimpleEngine().capabilities.memory, false);
+});
+
 const TIMED_OUT = Symbol("timed out");
 
 async function collect(

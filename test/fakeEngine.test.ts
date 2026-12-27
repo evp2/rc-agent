@@ -10,6 +10,7 @@ import {
   sayAndFinish,
   startBackgroundTaskAndFinish,
   useToolAndFinish,
+  type FakeEngineScript,
   type FakeEngineSession,
   type FakeTurnContext,
 } from "../src/engine/fakeEngine.ts";
@@ -29,9 +30,10 @@ function noQuestionsExpected() {
   return () => new Promise<EngineAnswer>(() => undefined);
 }
 
-function toolCallingEngine(call: (ctx: FakeTurnContext) => Promise<unknown>) {
+function toolCallingEngine(call: (ctx: FakeTurnContext) => Promise<unknown>, capabilities?: FakeEngineScript["capabilities"]) {
   let seen: ConnectorToolResult | undefined;
   const engine = new FakeEngine({
+    capabilities,
     handlerFor: () => async (ctx) => {
       await call(ctx);
       seen = ctx.lastToolResult;
@@ -90,9 +92,9 @@ const harness: EngineGuaranteeHarness = {
   makeSendDispatchEngine: () =>
     toolCallingEngine((ctx) => ctx.sendDispatch({ to: SEND_DISPATCH_CALL.to, text: SEND_DISPATCH_CALL.text })),
 
-  makeRememberEngine: () => toolCallingEngine((ctx) => ctx.remember(REMEMBER_CALL)),
+  makeRememberEngine: () => toolCallingEngine((ctx) => ctx.remember(REMEMBER_CALL), { memory: true }),
 
-  makeForgetEngine: () => toolCallingEngine((ctx) => ctx.forget(FORGET_CALL)),
+  makeForgetEngine: () => toolCallingEngine((ctx) => ctx.forget(FORGET_CALL), { memory: true }),
 
   makePromptEngine: () => {
     let seen: string | undefined;
@@ -108,6 +110,7 @@ const harness: EngineGuaranteeHarness = {
   makeStartupTextEngine: () => {
     let seen: string | undefined;
     const engine = new FakeEngine({
+      capabilities: { memory: true },
       handlerFor: () => async (ctx) => {
         seen = ctx.startupText;
         return { outcome: "success" };
