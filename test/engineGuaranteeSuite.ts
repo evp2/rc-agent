@@ -24,6 +24,7 @@ import type {
   EngineMemory,
   EngineQuestion,
   ForgetOutcome,
+  EngineSession,
   ListSiblingsOutcome,
   RememberOutcome,
   SendDispatchOutcome,
@@ -176,6 +177,21 @@ function openOptions(
 }
 
 const TIMED_OUT = Symbol("timed out");
+async function nextWithin(
+  iterator: AsyncIterator<EngineEvent>,
+  collected: EngineEvent[],
+  timeoutMs: number,
+): Promise<IteratorResult<EngineEvent>> {
+  const result = await Promise.race([
+    iterator.next(),
+    new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), timeoutMs)),
+  ]);
+  if (result === TIMED_OUT) {
+    throw new Error(`timed out waiting for the next event; collected so far: ${JSON.stringify(collected)}`);
+  }
+  return result;
+}
+
 
 /** Pulls from `iterator` until `predicate` matches an event, returning everything read (inclusive). Throws on timeout so a broken invariant fails fast rather than hanging the suite. */
 async function readUntil(
@@ -185,18 +201,24 @@ async function readUntil(
 ): Promise<EngineEvent[]> {
   const collected: EngineEvent[] = [];
   for (;;) {
-    const result = await Promise.race([
-      iterator.next(),
-      new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), timeoutMs)),
-    ]);
-    if (result === TIMED_OUT) {
-      throw new Error(`timed out waiting for a matching event; collected so far: ${JSON.stringify(collected)}`);
-    }
+    const result = await nextWithin(iterator, collected, timeoutMs);
     if (result.done) throw new Error(`event stream ended before a matching event; collected: ${JSON.stringify(collected)}`);
     collected.push(result.value);
     if (predicate(result.value)) return collected;
   }
 }
+async function closeAndDrain(session: EngineSession, iterator: AsyncIterator<EngineEvent>): Promise<EngineEvent[]> {
+  // An Adapter may drop events once closed, so a late duplicate gets time to arrive first.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await session.close();
+  const collected: EngineEvent[] = [];
+  for (;;) {
+    const result = await nextWithin(iterator, collected, 2000);
+    if (result.done) return collected;
+    collected.push(result.value);
+  }
+}
+
 
 function turnStarted(e: EngineEvent): e is Extract<EngineEvent, { type: "turn_started" }> {
   return e.type === "turn_started";
@@ -210,22 +232,20 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     const session = await harness.makeSimpleEngine().open(openOptions());
     const it = session.events[Symbol.asyncIterator]();
     session.send("hello");
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 1);
     assert.equal(events.filter(turnEnded).length, 1);
-    await session.close();
   });
 
   test(`${name}: a Turn that fails still ends exactly once`, async () => {
     const session = await harness.makeErroringEngine().open(openOptions());
     const it = session.events[Symbol.asyncIterator]();
     session.send("do something risky");
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 1);
     const ends = events.filter(turnEnded);
     assert.equal(ends.length, 1);
     assert.equal(ends[0].outcome, "error");
-    await session.close();
   });
 
   test(`${name}: a Stopped Turn still ends exactly once`, async () => {
@@ -234,10 +254,9 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     session.send("keep going");
     await readUntil(it, turnStarted);
     session.stop();
-    const events = await readUntil(it, turnEnded);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     assert.equal(events.filter(turnStarted).length, 0, "no further Turn started while stopping this one");
     assert.equal(events.filter(turnEnded).length, 1);
-    await session.close();
   });
 
   test(`${name}: Stop also ends a Command queued behind the stopped Turn, pairing its Turn as stopped`, async () => {
@@ -375,13 +394,12 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     session.send("start something and finish");
     const first = await readUntil(it, turnEnded);
     assert.equal(first.filter(turnStarted).length, 1);
-    const woken = await readUntil(it, turnEnded);
+    const woken = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
     const starts = woken.filter(turnStarted);
     assert.equal(starts.length, 1, "exactly one Turn started by itself");
     assert.equal(starts[0].cause, "engine");
     assert.equal(woken.filter(turnEnded).length, 1);
     assert.ok(woken.findIndex(turnStarted) < woken.findIndex(turnEnded));
-    await session.close();
   });
 
   test(`${name}: a successful Turn ends with the Context percentage, against the Engine's own limit`, { skip: !harness.makeContextPercentageEngine }, async () => {
@@ -420,9 +438,7 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     const session = await engine.open(openOptions());
     const it = session.events[Symbol.asyncIterator]();
     session.send(`/${command}`);
-    const events = await readUntil(it, turnEnded);
-    await session.close();
-    for (let next = await it.next(); !next.done; next = await it.next()) events.push(next.value);
+    const events = [...(await readUntil(it, turnEnded)), ...(await closeAndDrain(session, it))];
 
     const start = events.findIndex(turnStarted);
     const turn = events.slice(start, events.findIndex(turnEnded) + 1);
