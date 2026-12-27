@@ -73,7 +73,7 @@ export function piEngineOn(
     guardrailExtension?: string;
     runCommand?: RunCommand;
     now?: () => number;
-    /** The tokens each model call reports as its whole context, in order. Calls past the end report the faux provider's own estimate. */
+    /** One total per model call. Calls past the end report the faux provider's own estimate. */
     contextTokens?: number[];
   } = {},
 ): PiTestEngine {

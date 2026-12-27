@@ -31,7 +31,6 @@ import type {
 } from "../src/engine/types.ts";
 import { IMAGE_SHOWN } from "../src/engine/showImageTool.ts";
 
-/** The Question every {@link EngineGuaranteeHarness.makeQuestionEngine} Turn asks. */
 export const QUESTION_CALL: EngineQuestion = {
   toolUseId: "question-1",
   questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }],
@@ -115,26 +114,13 @@ export interface EngineGuaranteeHarness {
   makeBackgroundTaskEngine?(): Engine;
   killsBackgroundTasks?: boolean;
   makeWakingBackgroundTaskEngine?(): Engine;
-  /** A Turn that succeeds with the SDK reporting its token use; `percentage` is that use against the SDK's own limit, rounded. */
+  /** `percentage` is the scripted token use against the SDK's own limit, rounded. */
   makeContextPercentageEngine?(): { engine: Engine; percentage: number };
-  /**
-   * `prompts` are sent one Turn at a time, and the last one's Turn compacts,
-   * after a Turn that had a reading. `compacted` and `ended` are the
-   * percentages the SDK's token numbers give at each point, undefined where
-   * the SDK reports none.
-   */
+  /** Only the last prompt's Turn compacts. A percentage is undefined where the SDK reports no reading. */
   makeCompactingEngine?(): { engine: Engine; prompts: string[]; compacted: number | undefined; ended: number | undefined };
-  /**
-   * The SDK runs `/${command}` itself and answers with a line of its own. Its
-   * model answers any other text, and that command too if it is sent as a prompt.
-   */
+  /** The model must reply if the command reaches it as a prompt, or the suite can't tell that it did. */
   makeLocalCommandEngine?(): { engine: Engine; command: string };
-  /**
-   * A Turn whose model asks {@link QUESTION_CALL} through the Engine's own
-   * question tool, the way its SDK really would, then finishes once the call
-   * has returned. `answerText()` is what the SDK got back for it, read once
-   * the Turn has ended; undefined if the call returned no Answer.
-   */
+  /** The model asks {@link QUESTION_CALL}. `answerText()` is what the SDK got back, undefined if no Answer. */
   makeQuestionEngine?(): { engine: Engine; answerText(): string | undefined };
   /**
    * A Turn whose model calls `show_image` as {@link SHOW_IMAGE_CALL}, the

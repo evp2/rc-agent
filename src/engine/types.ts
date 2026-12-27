@@ -15,7 +15,7 @@ export interface Engine {
   readonly capabilities: {
     /** Whether `steer()` truncates the running Turn at its next tool-call boundary rather than merely queueing behind it. */
     steer: boolean;
-    /** Whether the Engine takes the Connector's Memory (`remember`, `forget` and the startup text) rather than keeping its own. */
+    /** Whether the Engine takes the Connector's Memory rather than keeping its own. */
     memory: boolean;
   };
   /**
@@ -200,7 +200,7 @@ export interface EngineUsage {
   costUsd?: number;
 }
 
-/** The guarantees every Adapter meets are stated in docs/engine-contract.md. */
+/** The Engine contract states the guarantees every Adapter meets. */
 export type EngineEvent =
   | { type: "conversation"; id: string; resumed: boolean; lostPrevious?: boolean }
   | { type: "announce"; model: string; permissionMode: string }

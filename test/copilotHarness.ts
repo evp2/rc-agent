@@ -95,8 +95,7 @@ export const copilotHarness: EngineGuaranteeHarness = {
     percentage: 8,
   }),
 
-  // `postCompactionTokens` leaves out the system prompt and tools, so only the
-  // `usage_info` after it is a reading of the whole context.
+  // `postCompactionTokens` leaves out the system prompt and tools, so it is no reading of the whole context.
   makeCompactingEngine: () => ({
     engine: engineOn(
       new CommandRuntime([{ name: "compact", description: "Summarize conversation history", kind: "builtin" }], {
@@ -198,7 +197,6 @@ export const copilotHarness: EngineGuaranteeHarness = {
   },
 };
 
-/** Lists `commands` from the start of a session, as Copilot does. */
 class CommandRuntime extends FakeCopilotRuntime {
   constructor(
     private readonly commands: CopilotCommand[],

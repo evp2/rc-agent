@@ -110,7 +110,7 @@ export interface FakeEngineScript {
   menu?: { skills: SkillInfo[]; localCommands: SkillInfo[] };
   /** Chosen once per Turn, by its cause and (for a Command or a Steer) its text. */
   handlerFor(cause: "command" | "steer" | "engine", text: string | undefined): FakeTurnHandler;
-  /** Whether a Background task that finishes on its own starts a Turn with cause `"engine"`. A killed or stopped one never does. */
+  /** A killed or stopped task never wakes the Engine, whatever this says. */
   wakesOnSettle?: boolean;
   /**
    * Runs inside the Turn a Steer is truncating, after the Steer lands and
@@ -426,10 +426,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
 
   async close(): Promise<void> {
     this.running = false;
-    // A handler that doesn't watch `waitForStop()` could otherwise hold this
-    // open forever -- close() ending the whole session is a stronger promise
-    // than stop() ending one Turn, so it ends them all. Live Background tasks
-    // stay unsettled: the next start reports them interrupted.
+    // Unlike stop(), leaves live Background tasks unsettled: the next start reports them interrupted.
     this.endTurns();
     this.wake?.();
     await this.pumpPromise;

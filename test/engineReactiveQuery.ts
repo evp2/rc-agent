@@ -15,10 +15,10 @@ export interface ReactiveScript {
    */
   subTurns: SDKMessage[][];
   selfStarted?: SDKMessage[];
-  /** Called with each message the adapter streams in, the initial prompt included, as the query takes it. */
+  /** Called for the initial prompt too. */
   onInput?: (message: SDKUserMessage) => void;
   commands?: SlashCommand[];
-  /** The tokens `getContextUsage()` reports, one reading per call in order. Absent, it always reports 42%. */
+  /** One reading per `getContextUsage()` call. Absent, it always reports 42%. */
   contextReadings?: { totalTokens: number; maxTokens: number }[];
   /** After the last group finishes, hang until the abort signal fires -- models a still-open query with a Background task keeping it alive. */
   hangAfterLast?: boolean;

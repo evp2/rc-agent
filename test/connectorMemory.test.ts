@@ -16,7 +16,7 @@ const { runConnector } = await import("../src/session/loop.ts");
 
 const SIGNAL = new AbortController().signal;
 
-/** A relay on localhost whose polls for Commands answer 410, so the loop stops itself right after starting. */
+/** Polls for Commands answer 410, so the loop stops itself right after starting. */
 async function endedRelay(t: TestContext): Promise<string> {
   let baseUrl = "";
   const server = createServer((req, res) => {
@@ -34,7 +34,6 @@ async function endedRelay(t: TestContext): Promise<string> {
   return baseUrl;
 }
 
-/** Runs a session on a fake Engine and returns what the session opened it with. */
 async function openedWith(t: TestContext, kind: EngineKind, capabilities?: { memory?: boolean }): Promise<OpenOptions> {
   const engine = new FakeEngine({ kind, capabilities, handlerFor: () => async () => undefined });
   const open = t.mock.method(engine, "open");

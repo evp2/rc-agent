@@ -40,8 +40,7 @@ export const piHarness: EngineGuaranteeHarness = {
     engine: piEngineOn([fauxAssistantMessage("hi")], { model: { contextWindow: 40_000 }, contextTokens: [10_120] }).engine,
     percentage: 25,
   }),
-  // The first reply is longer than the 20,000 tokens Pi always keeps, and the
-  // second Turn's first call is past Pi's limit, so Pi compacts before the next.
+  // Pi keeps the last 20,000 tokens, so without a longer first reply it would have nothing to compact.
   makeCompactingEngine: () => ({
     engine: piEngineOn(
       [

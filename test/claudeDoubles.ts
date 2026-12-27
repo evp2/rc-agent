@@ -109,7 +109,6 @@ export function taskNotification(taskId = "task-1", status: "completed" | "faile
   } as unknown as SDKMessage;
 }
 
-/** The text of a message the adapter streamed to the SDK, whichever of the SDK's two content shapes it used. */
 export function userMessageText({ message: { content } }: SDKUserMessage): string {
   return typeof content === "string" ? content : content.map((c) => (c.type === "text" ? c.text : "")).join("");
 }

@@ -15,7 +15,6 @@ const HARNESSES: Partial<Record<EngineKind, EngineGuaranteeHarness>> = {
   pi: piHarness,
 };
 
-/** `memory` hooks are required only of an Engine that declares `capabilities.memory`. */
 const REQUIRED_HOOKS: Record<Hook, "always" | "memory"> = {
   makeSimpleEngine: "always",
   makeErroringEngine: "always",
