@@ -28,6 +28,7 @@ const REQUIRED_HOOKS: Record<Hook, "always" | "memory"> = {
   makeContextPercentageEngine: "always",
   makeCompactingEngine: "always",
   makeLocalCommandEngine: "always",
+  makeQuestionEngine: "always",
   makeShowImageEngine: "always",
   makeArchiveFileEngine: "always",
   makeListSiblingsEngine: "always",

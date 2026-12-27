@@ -31,6 +31,12 @@ import type {
 } from "../src/engine/types.ts";
 import { IMAGE_SHOWN } from "../src/engine/showImageTool.ts";
 
+/** The Question every {@link EngineGuaranteeHarness.makeQuestionEngine} Turn asks. */
+export const QUESTION_CALL: EngineQuestion = {
+  toolUseId: "question-1",
+  questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }],
+};
+
 /** The `show_image` call every {@link EngineGuaranteeHarness.makeShowImageEngine} Turn makes. */
 export const SHOW_IMAGE_CALL: EngineImage = {
   toolUseId: "show-image-1",
@@ -124,6 +130,13 @@ export interface EngineGuaranteeHarness {
    */
   makeLocalCommandEngine?(): { engine: Engine; command: string };
   /**
+   * A Turn whose model asks {@link QUESTION_CALL} through the Engine's own
+   * question tool, the way its SDK really would, then finishes once the call
+   * has returned. `answerText()` is what the SDK got back for it, read once
+   * the Turn has ended; undefined if the call returned no Answer.
+   */
+  makeQuestionEngine?(): { engine: Engine; answerText(): string | undefined };
+  /**
    * A Turn whose model calls `show_image` as {@link SHOW_IMAGE_CALL}, the
    * way the Engine's SDK really would, then finishes once the call has
    * returned. `toolResult()` is what the SDK got back from it, read once the
@@ -155,6 +168,7 @@ function openOptions(
     onArchiveFile?: (file: EngineFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>;
     onListSiblings?: (signal: AbortSignal) => Promise<ListSiblingsOutcome>;
     onSendDispatch?: (dispatch: EngineDispatch, signal: AbortSignal) => Promise<SendDispatchOutcome>;
+    onQuestion?: (question: EngineQuestion, signal: AbortSignal) => Promise<EngineAnswer>;
   } = {},
 ): {
   projectDir: string;
@@ -170,8 +184,8 @@ function openOptions(
 } {
   return {
     projectDir: "/tmp/engine-guarantee-suite",
-    ...overrides,
     onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    ...overrides,
   };
 }
 
@@ -432,6 +446,83 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     assert.equal(events.some((e) => e.type === "assistant_text"), false, "it never went to the model as a prompt");
     const menu = events.findLast((e) => e.type === "menu");
     assert.ok(menu?.localCommands.some((c) => c.name === command), `the menu lists /${command}: ${JSON.stringify(menu)}`);
+  });
+
+  test(`${name}: a Question is asked inside its Turn, and the Answer lets the Turn continue`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine, answerText } = harness.makeQuestionEngine!();
+    const asked: EngineQuestion[] = [];
+    const events: EngineEvent[] = [];
+    let edgesWhileAsked: string[] = [];
+    const session = await engine.open(
+      openOptions({
+        onQuestion: async (question) => {
+          asked.push(question);
+          // Lets the reader below catch up with everything the Engine has emitted.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          edgesWhileAsked = events.filter((e) => turnStarted(e) || turnEnded(e)).map((e) => e.type);
+          return { answers: { "Which database?": "SQLite" } };
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    await readUntil(it, (e) => {
+      events.push(e);
+      return turnEnded(e);
+    });
+    assert.deepEqual(asked, [QUESTION_CALL]);
+    assert.deepEqual(edgesWhileAsked, ["turn_started"], "the Turn had started, and stayed open for the Answer");
+    assert.match(answerText() ?? "", /SQLite/, "the Answer went back to the SDK");
+    assert.equal(events.filter(turnEnded)[0].outcome, "success");
+    await session.close();
+  });
+
+  test(`${name}: the question tool produces no tool_use`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine } = harness.makeQuestionEngine!();
+    let asked = 0;
+    const session = await engine.open(
+      openOptions({
+        onQuestion: async () => {
+          asked++;
+          return { answers: { "Which database?": "SQLite" } };
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    const events = await readUntil(it, turnEnded);
+    assert.equal(asked, 1);
+    assert.deepEqual(
+      events.filter((e) => e.type === "tool_use"),
+      [],
+    );
+    await session.close();
+  });
+
+  test(`${name}: Stop aborts a pending Question's signal, and its Turn ends as stopped`, { skip: !harness.makeQuestionEngine }, async () => {
+    const { engine } = harness.makeQuestionEngine!();
+    let signal: AbortSignal | undefined;
+    const session = await engine.open(
+      openOptions({
+        onQuestion: (_question, given) => {
+          signal = given;
+          return new Promise<EngineAnswer>((_resolve, reject) => {
+            given.addEventListener("abort", () => reject(new Error("turn stopped")), { once: true });
+            setImmediate(() => session.stop());
+          });
+        },
+      }),
+    );
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("set it up");
+    const events = await readUntil(it, turnEnded);
+    assert.ok(signal, "the Question was asked");
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(
+      events.filter(turnEnded).map((e) => e.outcome),
+      ["stopped"],
+    );
+    await session.close();
   });
 
   for (const outcome of [{ shown: true }, { shown: false, reason: "not a PNG" }] satisfies ShowImageOutcome[]) {

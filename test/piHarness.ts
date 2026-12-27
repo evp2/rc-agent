@@ -5,6 +5,7 @@ import {
   ARCHIVE_FILE_CALL,
   FORGET_CALL,
   LIST_SIBLINGS_CALL,
+  QUESTION_CALL,
   REMEMBER_CALL,
   SEND_DISPATCH_CALL,
   SHOW_IMAGE_CALL,
@@ -56,6 +57,11 @@ export const piHarness: EngineGuaranteeHarness = {
     ended: 12,
   }),
   makeLocalCommandEngine: () => ({ engine: piEngineOn([fauxAssistantMessage("a reply")]).engine, command: "session" }),
+  makeQuestionEngine: () => {
+    const { toolUseId: id, questions } = QUESTION_CALL;
+    const model = callingTools([{ name: "ask_user_question", args: { questions }, id }]);
+    return { engine: piEngineOn(model.steps).engine, answerText: () => model.results().get(id)?.text };
+  },
   makeShowImageEngine: () => {
     const { toolUseId: id, path, caption } = SHOW_IMAGE_CALL;
     const model = callingTools([{ name: "show_image", args: { path, caption: caption! }, id }]);

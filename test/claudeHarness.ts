@@ -16,6 +16,7 @@ import {
 import {
   ARCHIVE_FILE_CALL,
   LIST_SIBLINGS_CALL,
+  QUESTION_CALL,
   SEND_DISPATCH_CALL,
   SHOW_IMAGE_CALL,
   type ConnectorToolResult,
@@ -127,6 +128,32 @@ export const claudeHarness: EngineGuaranteeHarness = {
     return { engine: new ClaudeEngine({ query, env: {} }), command: "usage" };
   },
 
+  makeQuestionEngine: () => {
+    const { toolUseId, questions } = QUESTION_CALL;
+    let answer: string | undefined;
+    let options: Options | undefined;
+    const asking = toolMessage("assistant", { type: "tool_use", id: toolUseId, name: "AskUserQuestion", input: { questions } });
+    const answered = toolMessage("user", { type: "tool_result", tool_use_id: toolUseId, content: "answered" });
+    const { query } = scriptedQuery([init(), asking, answered, assistantText("done"), result()], {
+      onOptions: (o) => {
+        options = o;
+      },
+      onYield: async (m) => {
+        if (m !== answered) return;
+        // The SDK gives each request a signal of its own, aborted when the query is.
+        const request = new AbortController();
+        options!.abortController!.signal.addEventListener("abort", () => request.abort(), { once: true });
+        const reply = await options!.canUseTool!(
+          "AskUserQuestion",
+          { questions },
+          { signal: request.signal, toolUseID: toolUseId, requestId: "request-1" },
+        );
+        if (reply?.behavior === "allow") answer = JSON.stringify(reply.updatedInput?.answers);
+      },
+    });
+    return { engine: new ClaudeEngine({ query, env: {} }), answerText: () => answer };
+  },
+
   makeShowImageEngine: () => {
     const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
     return toolCallingEngine("show_image", toolUseId, { path, caption });
@@ -153,6 +180,10 @@ export const claudeHarness: EngineGuaranteeHarness = {
     return { engine: new ClaudeEngine({ query, env: {} }), promptText: () => received[0] };
   },
 };
+
+function toolMessage(role: "assistant" | "user", block: Record<string, unknown>): SDKMessage {
+  return { type: role, message: { role, content: [block] } } as unknown as SDKMessage;
+}
 
 /**
  * The model's call goes to the in-process MCP server the adapter handed the
