@@ -70,7 +70,7 @@ Each rule ends with the title of the shared test that enforces it, or with **Not
 **`stop()`** interrupts the running Turn. It returns at once, and the events report the result.
 
 - The running Turn ends with `outcome: "stopped"`. So does each Command queued behind it: each is reported as a `turn_started` and a `turn_ended`, so that whoever sent it hears how it ended. Test: `Stop also ends a Command queued behind the stopped Turn, pairing its Turn as stopped`.
-- Every live Background task is ended, and settles once as `stopped`, before the Turn's `turn_ended`. Tests: `Stop ends every running Background task`; `Stop settles every live Background task stopped before the Turn's end, once`.
+- Every live Background task is ended, and settles once as `stopped`, before the Turn's `turn_ended`. Tests: `Stop ends every running Background task`; `Stop settles every live Background task stopped before the Turn's end, once`. Both run a single task, so settling several is **not enforced**.
 - A task that a Stop ended does not wake the Engine into a new Turn. The human has just asked for that work to stop. **Not enforced.**
 - A pending Question is withdrawn. See [Questions](#5-questions). Test: `Stop aborts a pending Question's signal, and its Turn ends as stopped`.
 - A Steer that has not started yet is discarded. The Adapter may report it as a stopped Turn, but does not have to. **Not enforced.**
@@ -85,7 +85,7 @@ Each rule ends with the title of the shared test that enforces it, or with **Not
 
 **`close()`** ends the Engine session. The Connector calls it once, when it shuts down.
 
-- A Turn still running gets its `turn_ended`, then the event stream ends. Commands still queued need not be reported. **Not enforced.**
+- A Turn still running gets its `turn_ended`, then the event stream ends. Commands still queued need not be reported. **Not enforced**, except that the stream of an idle session ends. Test: `an ordinary Turn starts and ends exactly once`.
 - The event stream ends even if part of the cleanup fails. The Connector waits for the end of the stream before it exits, so a stream that stays open hangs the shutdown. **Not enforced.**
 - Background tasks are ended, because nothing would be left to report on them. They need not be reported as settled: the Connector reports any it still counts as running as interrupted when it next starts. **Not enforced.**
 
@@ -115,7 +115,14 @@ Each rule ends with the title of the shared test that enforces it, or with **Not
 | `tasks_changed` | Whenever the set of live Background tasks changes, with the whole set. Each one replaces the last. |
 | `turn_ended` | When a Turn is over. See below. |
 
-The tests named elsewhere in this document cover the order and pairing of `turn_started`, `turn_ended`, `task_started` and `task_settled`, and `conversation` for a missing Conversation. Everything else in this table is **Not enforced**.
+The shared suite checks these parts of the table. Everything else in it is **Not enforced**.
+
+- The order and pairing of `turn_started`, `turn_ended`, `task_started` and `task_settled`, in the tests named elsewhere in this document.
+- `conversation` for a missing Conversation. Test: `a missing Conversation opens fresh and is reported as lost`.
+- Each `cause` of a `turn_started`. Tests: `send() queues behind a running Turn and starts once it ends`; `a delivered Steer ends the Turn, then starts a fresh one with cause "steer"`; `a Background task finishing after the Turn opens a Turn caused by the Engine, paired start to end`.
+- That a Local command is on the `menu`, and that its output is a `status` inside its Turn. Test: `a Local command sent as text runs as one ordinary paired Turn, and the menu lists it`.
+- That a call to the question tool has no `tool_use`. Test: `the question tool produces no tool_use`.
+- One `compacted` for a compaction. Its token counts are not checked. Test: `a compaction carries the Context percentage when the Engine knows it, and never the one from before`.
 
 `turn_ended` carries:
 
@@ -170,7 +177,8 @@ The Engine asks the human through `onQuestion`, which resolves with the answer. 
 - The Engine's question tool produces no `tool_use` event. The Question is what the phone shows. Test: `the question tool produces no tool_use`.
 - The `signal` passed to `onQuestion` aborts on `stop()` and on `close()`. The promise then rejects, and the Turn ends as `stopped`. Test: `Stop aborts a pending Question's signal, and its Turn ends as stopped`. The `close()` case is **not enforced**.
 - A rejection means that the Question went unanswered. It must not leave the Turn hanging. **Not enforced**, except after a Stop.
-- `answers` is keyed by the text of each question. `response` is what the human typed in their own words, if anything. **Not enforced.**
+- `answers` is keyed by the text of each question. Test: `a Question is asked inside its Turn, and the Answer lets the Turn continue`.
+- `response` is what the human typed in their own words, if anything. **Not enforced.**
 - A Question that the Adapter asks itself, while it runs a Local command, has a `toolUseId` that starts with `CONNECTOR_QUESTION_ID_PREFIX`. After a Stop, the Connector tells the model about the Question it left unanswered. The prefix keeps out the ones the model never asked. **Not enforced.**
 
 #### 6. Context percentage
@@ -256,9 +264,11 @@ A Dispatch that a human has accepted arrives through `send`, as text that begins
 
 ### The startup text
 
-`startupText()` resolves with text that tells the model which Memories exist and how to use them. The Adapter calls it while opening, for a resumed Conversation as well as a fresh one, and adds the text to what the model is given at the start, for example in the system prompt. If it resolves with `undefined`, the Adapter adds nothing.
+`startupText()` resolves with text that tells the model which Memories exist and how to use them. The Adapter calls it while opening, and adds the text to what the model is given at the start, for example in the system prompt.
 
 - The model is given the text whole. Test: `the memory text is given to the model at the start of a Session`.
+- That applies to a resumed Conversation as well as a fresh one. **Not enforced** for a resumed one.
+- If `startupText()` resolves with `undefined`, the Adapter adds nothing. **Not enforced.**
 - The session still opens and answers when the Memory files can't be read. Tests: `a Session starts and answers with the memory folder missing, with no Memories`; `a Session starts and answers with the memory folder in a file's place, with no Memories`; `a Session starts and answers with the memory folder unreadable, with no Memories`.
 - The text covers the Memories that apply to `projectDir`, and one unreadable scope doesn't hide the other. Tests: `a Project memory is told to Sessions in any worktree of its repository, beside the Global ones, and to no other repository`; `an unreadable project memory folder still leaves the global memories in the startup text`; `an unreadable global memory folder still leaves the project memories in the startup text`.
 
@@ -292,7 +302,7 @@ These are the changes outside the Adapter. The type checker reports the ones mar
   - Add it to `relayProvider`, which says what the relay is told *(checked)*.
 - [ ] **Display name**: add it to `ENGINE_LABEL` in `src/cli/commands.ts` *(checked)*.
 - [ ] **SDK dependency**: pin it to an exact version in `package.json`, with no `^` or `~`, so that people run the version that was tested. If it can't be bundled, list it under `external` in `build.mjs`.
-- [ ] **Guarantee-suite harness**: supply an `EngineGuaranteeHarness`, which builds the Adapter on a scripted SDK for each situation the suite tests, and run the suite with it. Supply every hook this contract calls for. A test whose hook is missing is skipped, and a skipped test proves nothing, so a separate test goes through `ENGINE_KINDS` and fails for a kind whose harness is missing or incomplete. Register the new harness with it. The Memory hooks are needed only when `capabilities.memory` is `true`.
+- [ ] **Guarantee-suite harness**: supply an `EngineGuaranteeHarness`, which builds the Adapter on a scripted SDK for each situation the suite tests, and run the suite with it. Supply every hook this contract calls for. A test whose hook is missing is skipped, and a skipped test proves nothing, so a separate test goes through `ENGINE_KINDS` and fails for a kind whose harness is missing or incomplete. It holds the fake Engine's harness, `test/fakeHarness.ts`, to every hook. Register the new harness with it. The Memory hooks are needed only when `capabilities.memory` is `true`.
 - [ ] **Translation tests**: feed the Adapter input recorded from the real SDK, and check the events that come out. Cover the rules marked "Not enforced" here too.
 - [ ] **Contract test**: add a `test/contract/*.contract.ts` file that runs the Adapter against the real, pinned SDK, and run it with `npm run test:contract` after every version bump. With no credential it must skip, not pass, so that nobody mistakes an unchecked version for a checked one.
 - [ ] **README**: document how to configure and sign in to the Engine.
