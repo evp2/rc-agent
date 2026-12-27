@@ -72,7 +72,7 @@ Each rule ends with the title of the shared test that enforces it, or with **Not
 - The running Turn ends with `outcome: "stopped"`. So does each Command queued behind it: each is reported as a `turn_started` and a `turn_ended`, so that whoever sent it hears how it ended. Test: `Stop also ends a Command queued behind the stopped Turn, pairing its Turn as stopped`.
 - Every live Background task is ended, and settles once as `stopped`, before the Turn's `turn_ended`. Tests: `Stop ends every running Background task`; `Stop settles every live Background task stopped before the Turn's end, once`.
 - A task that a Stop ended does not wake the Engine into a new Turn. The human has just asked for that work to stop. **Not enforced.**
-- A pending Question is withdrawn. See [Questions](#5-questions). **Not enforced.**
+- A pending Question is withdrawn. See [Questions](#5-questions). Test: `Stop aborts a pending Question's signal, and its Turn ends as stopped`.
 - A Steer that has not started yet is discarded. The Adapter may report it as a stopped Turn, but does not have to. **Not enforced.**
 - Text sent after the call runs normally, even if the stopped Turn has not finished ending. **Not enforced.**
 - It is idempotent, and does nothing when there is nothing to stop. **Not enforced.**
@@ -163,15 +163,15 @@ A Steer truncates. A tool call that is already running finishes, the Turn ends t
 
 #### 5. Questions
 
-The Engine asks the human through `onQuestion`, which resolves with the answer. If the SDK has no question tool, the Adapter registers one. If the SDK's tool has another shape, the Adapter converts it. **None of these rules is enforced.**
+The Engine asks the human through `onQuestion`, which resolves with the answer. If the SDK has no question tool, the Adapter registers one. If the SDK's tool has another shape, the Adapter converts it.
 
-- `onQuestion` is called only inside a Turn.
-- It is called for one Question at a time. If the model asks several at once, the Adapter waits for each answer before it asks the next. One call may hold several entries in `questions`. The phone shows only the latest Question, so an earlier one could never be answered.
-- The Engine's question tool produces no `tool_use` event. The Question is what the phone shows.
-- The `signal` passed to `onQuestion` aborts on `stop()` and on `close()`. The promise then rejects, and the Turn ends as `stopped`.
-- A rejection means that the Question went unanswered. It must not leave the Turn hanging.
-- `answers` is keyed by the text of each question. `response` is what the human typed in their own words, if anything.
-- A Question that the Adapter asks itself, while it runs a Local command, has a `toolUseId` that starts with `CONNECTOR_QUESTION_ID_PREFIX`. After a Stop, the Connector tells the model about the Question it left unanswered. The prefix keeps out the ones the model never asked.
+- `onQuestion` is called only inside a Turn, and the Turn goes on once it resolves. Test: `a Question is asked inside its Turn, and the Answer lets the Turn continue`.
+- It is called for one Question at a time. If the model asks several at once, the Adapter waits for each answer before it asks the next. One call may hold several entries in `questions`. The phone shows only the latest Question, so an earlier one could never be answered. **Not enforced.**
+- The Engine's question tool produces no `tool_use` event. The Question is what the phone shows. Test: `the question tool produces no tool_use`.
+- The `signal` passed to `onQuestion` aborts on `stop()` and on `close()`. The promise then rejects, and the Turn ends as `stopped`. Test: `Stop aborts a pending Question's signal, and its Turn ends as stopped`. The `close()` case is **not enforced**.
+- A rejection means that the Question went unanswered. It must not leave the Turn hanging. **Not enforced**, except after a Stop.
+- `answers` is keyed by the text of each question. `response` is what the human typed in their own words, if anything. **Not enforced.**
+- A Question that the Adapter asks itself, while it runs a Local command, has a `toolUseId` that starts with `CONNECTOR_QUESTION_ID_PREFIX`. After a Stop, the Connector tells the model about the Question it left unanswered. The prefix keeps out the ones the model never asked. **Not enforced.**
 
 #### 6. Context percentage
 
