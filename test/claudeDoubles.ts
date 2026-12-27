@@ -83,6 +83,10 @@ export function compactBoundary(): SDKMessage {
   } as unknown as SDKMessage;
 }
 
+export function localCommandOutput(content: string): SDKMessage {
+  return { type: "system", subtype: "local_command_output", content } as unknown as SDKMessage;
+}
+
 export function taskStarted(taskId = "task-1"): SDKMessage {
   return {
     type: "system",

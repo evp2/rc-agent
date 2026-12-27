@@ -73,6 +73,8 @@ export function piEngineOn(
     guardrailExtension?: string;
     runCommand?: RunCommand;
     now?: () => number;
+    /** The tokens each model call reports as its whole context, in order. Calls past the end report the faux provider's own estimate. */
+    contextTokens?: number[];
   } = {},
 ): PiTestEngine {
   const faux = fauxProvider({
@@ -102,7 +104,7 @@ export function piEngineOn(
       }
       runtime = await ModelRuntime.create({ credentials });
       const withFaux = options.withFaux ?? true;
-      if (withFaux) runtime.registerNativeProvider(priced(faux.provider, { subscription: options.subscription ?? false }));
+      if (withFaux) runtime.registerNativeProvider(priced(faux.provider, { subscription: options.subscription ?? false, contextTokens: [...(options.contextTokens ?? [])] }));
       for (const foreign of options.foreignProviders ?? []) {
         const other = fauxProvider({ provider: foreign, models: [{ id: FOREIGN_MODEL }] });
         runtime.registerNativeProvider(other.provider);
@@ -182,9 +184,16 @@ export function callingTools(calls: { name: string; args: JsonObject; id: string
 }
 
 // Faux always reports zero cost, so each call is priced from the model's catalog.
-function priced(provider: Provider, { subscription }: { subscription: boolean }): Provider {
+function priced(
+  provider: Provider,
+  { subscription, contextTokens }: { subscription: boolean; contextTokens: number[] },
+): Provider {
   const withCost = (model: Model<string>, stream: AssistantMessageEventStream): AssistantMessageEventStream => {
+    const tokens = contextTokens.shift();
     const price = (message: AssistantMessage) => {
+      if (tokens !== undefined) {
+        message.usage = { ...message.usage, input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens };
+      }
       message.usage.cost = calculateCost(model, message.usage);
     };
     const push = stream.push.bind(stream);

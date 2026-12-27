@@ -109,6 +109,20 @@ export interface EngineGuaranteeHarness {
   makeBackgroundTaskEngine?(): Engine;
   killsBackgroundTasks?: boolean;
   makeWakingBackgroundTaskEngine?(): Engine;
+  /** A Turn that succeeds with the SDK reporting its token use; `percentage` is that use against the SDK's own limit, rounded. */
+  makeContextPercentageEngine?(): { engine: Engine; percentage: number };
+  /**
+   * `prompts` are sent one Turn at a time, and the last one's Turn compacts,
+   * after a Turn that had a reading. `compacted` and `ended` are the
+   * percentages the SDK's token numbers give at each point, undefined where
+   * the SDK reports none.
+   */
+  makeCompactingEngine?(): { engine: Engine; prompts: string[]; compacted: number | undefined; ended: number | undefined };
+  /**
+   * The SDK runs `/${command}` itself and answers with a line of its own. Its
+   * model answers any other text, and that command too if it is sent as a prompt.
+   */
+  makeLocalCommandEngine?(): { engine: Engine; command: string };
   /**
    * A Turn whose model calls `show_image` as {@link SHOW_IMAGE_CALL}, the
    * way the Engine's SDK really would, then finishes once the call has
@@ -368,6 +382,56 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     assert.equal(woken.filter(turnEnded).length, 1);
     assert.ok(woken.findIndex(turnStarted) < woken.findIndex(turnEnded));
     await session.close();
+  });
+
+  test(`${name}: a successful Turn ends with the Context percentage, against the Engine's own limit`, { skip: !harness.makeContextPercentageEngine }, async () => {
+    const { engine, percentage } = harness.makeContextPercentageEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    session.send("hello");
+    const [ended] = (await readUntil(it, turnEnded)).filter(turnEnded);
+    assert.equal(ended.outcome, "success");
+    assert.equal(ended.contextPercentage, percentage);
+    await session.close();
+  });
+
+  test(`${name}: a compaction carries the Context percentage when the Engine knows it, and never the one from before`, { skip: !harness.makeCompactingEngine }, async () => {
+    const { engine, prompts, compacted, ended } = harness.makeCompactingEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    const turns: EngineEvent[][] = [];
+    for (const prompt of prompts) {
+      session.send(prompt);
+      turns.push(await readUntil(it, turnEnded, 5000));
+    }
+    const [before, compacting] = turns.slice(-2);
+    assert.equal(typeof before.find(turnEnded)?.contextPercentage, "number", "there was a reading before the compaction");
+    const compactions = compacting.filter((e): e is Extract<EngineEvent, { type: "compacted" }> => e.type === "compacted");
+    assert.equal(compactions.length, 1);
+    assert.equal(compactions[0].contextPercentage, compacted);
+    const end = compacting.find(turnEnded);
+    assert.equal(end?.outcome, "success");
+    assert.equal(end?.contextPercentage, ended);
+    await session.close();
+  });
+
+  test(`${name}: a Local command sent as text runs as one ordinary paired Turn, and the menu lists it`, { skip: !harness.makeLocalCommandEngine }, async () => {
+    const { engine, command } = harness.makeLocalCommandEngine!();
+    const session = await engine.open(openOptions());
+    const it = session.events[Symbol.asyncIterator]();
+    session.send(`/${command}`);
+    const events = await readUntil(it, turnEnded);
+    await session.close();
+    for (let next = await it.next(); !next.done; next = await it.next()) events.push(next.value);
+
+    const start = events.findIndex(turnStarted);
+    const turn = events.slice(start, events.findIndex(turnEnded) + 1);
+    assert.deepEqual(events.filter(turnStarted), [{ type: "turn_started", cause: "command" }]);
+    assert.deepEqual(events.filter(turnEnded).map((e) => e.outcome), ["success"]);
+    assert.ok(turn.some((e) => e.type === "status"), "the command's own output is inside its Turn");
+    assert.equal(events.some((e) => e.type === "assistant_text"), false, "it never went to the model as a prompt");
+    const menu = events.findLast((e) => e.type === "menu");
+    assert.ok(menu?.localCommands.some((c) => c.name === command), `the menu lists /${command}: ${JSON.stringify(menu)}`);
   });
 
   for (const outcome of [{ shown: true }, { shown: false, reason: "not a PNG" }] satisfies ShowImageOutcome[]) {

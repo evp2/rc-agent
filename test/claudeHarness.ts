@@ -1,10 +1,12 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { ClaudeEngine } from "../src/engine/claude/adapter.ts";
 import {
   assistantText,
+  compactBoundary,
   connectToConnectorToolsServer,
   init,
+  localCommandOutput,
   result,
   scriptedQuery,
   taskNotification,
@@ -80,6 +82,50 @@ export const claudeHarness: EngineGuaranteeHarness = {
       }),
       env: {},
     }),
+
+  makeContextPercentageEngine: () => ({
+    engine: new ClaudeEngine({
+      query: reactiveQuery({
+        subTurns: [[init(), assistantText("hi"), result()]],
+        contextReadings: [{ totalTokens: 50_600, maxTokens: 200_000 }],
+      }),
+      env: {},
+    }),
+    percentage: 25,
+  }),
+
+  makeCompactingEngine: () => ({
+    engine: new ClaudeEngine({
+      query: reactiveQuery({
+        subTurns: [
+          [init(), assistantText("hi"), result()],
+          [init(), compactBoundary(), result()],
+        ],
+        contextReadings: [
+          { totalTokens: 160_000, maxTokens: 200_000 },
+          { totalTokens: 31_400, maxTokens: 200_000 },
+          { totalTokens: 36_000, maxTokens: 200_000 },
+        ],
+      }),
+      env: {},
+    }),
+    prompts: ["hello", "/compact"],
+    compacted: 16,
+    ended: 18,
+  }),
+
+  makeLocalCommandEngine: () => {
+    const turn: SDKMessage[] = [];
+    const query = reactiveQuery({
+      subTurns: [turn],
+      onInput: (message) => {
+        const ran = userMessageText(message) === "/usage";
+        turn.push(init(), ran ? localCommandOutput("Total cost: $0.00") : assistantText("a reply"), result());
+      },
+      commands: [{ name: "usage", description: "Show session usage", argumentHint: "" }],
+    });
+    return { engine: new ClaudeEngine({ query, env: {} }), command: "usage" };
+  },
 
   makeShowImageEngine: () => {
     const { toolUseId, path, caption } = SHOW_IMAGE_CALL;

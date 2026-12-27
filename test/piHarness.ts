@@ -35,6 +35,27 @@ export const piHarness: EngineGuaranteeHarness = {
   makeWakingBackgroundTaskEngine: () =>
     piEngineOn([startingShell("sleep 0.3"), fauxAssistantMessage("started it"), fauxAssistantMessage("it finished")])
       .engine,
+  makeContextPercentageEngine: () => ({
+    engine: piEngineOn([fauxAssistantMessage("hi")], { model: { contextWindow: 40_000 }, contextTokens: [10_120] }).engine,
+    percentage: 25,
+  }),
+  // The first reply is longer than the 20,000 tokens Pi always keeps, and the
+  // second Turn's first call is past Pi's limit, so Pi compacts before the next.
+  makeCompactingEngine: () => ({
+    engine: piEngineOn(
+      [
+        fauxAssistantMessage("word ".repeat(20_000)),
+        fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), { stopReason: "toolUse" }),
+        fauxAssistantMessage("## Goal\nsaid hello"),
+        fauxAssistantMessage("done"),
+      ],
+      { model: { contextWindow: 40_000 }, contextTokens: [20_000, 32_000, 500, 4_720] },
+    ).engine,
+    prompts: ["hello", "run something"],
+    compacted: undefined,
+    ended: 12,
+  }),
+  makeLocalCommandEngine: () => ({ engine: piEngineOn([fauxAssistantMessage("a reply")]).engine, command: "session" }),
   makeShowImageEngine: () => {
     const { toolUseId: id, path, caption } = SHOW_IMAGE_CALL;
     const model = callingTools([{ name: "show_image", args: { path, caption: caption! }, id }]);

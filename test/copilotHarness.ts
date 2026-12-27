@@ -1,9 +1,11 @@
 import type { CopilotEngine } from "../src/engine/copilot/adapter.ts";
+import type { CopilotCommand, CopilotSessionOptions } from "../src/engine/copilot/runtime.ts";
 import {
   backgroundComplete,
   engineOn,
   event,
   FakeCopilotRuntime,
+  type FakeSessionScript,
   hangsUntilAborted,
   recordedTasks,
   simpleTurn,
@@ -87,6 +89,43 @@ export const copilotHarness: EngineGuaranteeHarness = {
     );
   },
 
+  makeContextPercentageEngine: () => ({
+    engine: engineOn(new FakeCopilotRuntime({ onSend: (s) => s.emit(turnReading(10_102, 128_000)) })),
+    percentage: 8,
+  }),
+
+  // Copilot's `compaction_complete` counts the conversation alone, so there
+  // is no reading of the whole context until the `usage_info` after it.
+  makeCompactingEngine: () => ({
+    engine: engineOn(
+      new CommandRuntime([{ name: "compact", description: "Summarize conversation history", kind: "builtin" }], {
+        onSend: (s) => s.emit(turnReading(102_400, 128_000)),
+        onInvoke: async (s) => {
+          s.emit([
+            event("session.compaction_start", { trigger: "manual", currentTokens: 102_400 }),
+            event("session.compaction_complete", { success: true, preCompactionTokens: 96_000, postCompactionTokens: 306 }),
+            event("session.usage_info", { tokenLimit: 128_000, currentTokens: 14_800 }),
+          ]);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return { kind: "text", text: "Compacted conversation history." };
+        },
+      }),
+    ),
+    prompts: ["hello", "/compact"],
+    compacted: undefined,
+    ended: 12,
+  }),
+
+  makeLocalCommandEngine: () => ({
+    engine: engineOn(
+      new CommandRuntime([{ name: "usage", description: "Display session usage metrics", kind: "builtin" }], {
+        onSend: (s) => s.emit(simpleTurn("a reply")),
+        onInvoke: async () => ({ kind: "text", text: "Session Usage" }),
+      }),
+    ),
+    command: "usage",
+  }),
+
   makeShowImageEngine: () => {
     const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
     return toolCallingEngine("show_image", toolUseId, { path, caption });
@@ -130,6 +169,28 @@ export const copilotHarness: EngineGuaranteeHarness = {
     };
   },
 };
+
+/** Lists `commands` from the start of a session, as Copilot does. */
+class CommandRuntime extends FakeCopilotRuntime {
+  constructor(
+    private readonly commands: CopilotCommand[],
+    script: FakeSessionScript,
+  ) {
+    super(script);
+  }
+
+  override async createSession(options: CopilotSessionOptions) {
+    const session = await super.createSession(options);
+    session.commands = this.commands;
+    return session;
+  }
+}
+
+function turnReading(currentTokens: number, tokenLimit: number) {
+  return simpleTurn().map((e) =>
+    e.type === "session.usage_info" ? event("session.usage_info", { currentTokens, tokenLimit }) : e,
+  );
+}
 
 /**
  * Copilot starts the call, the SDK runs the registered handler, and only

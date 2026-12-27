@@ -1,4 +1,4 @@
-import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 
 import { AsyncQueue, takeOne } from "../src/asyncQueue.ts";
 import type { ClaudeEngineDeps } from "../src/engine/claude/adapter.ts";
@@ -17,6 +17,9 @@ export interface ReactiveScript {
   selfStarted?: SDKMessage[];
   /** Called with each message the adapter streams in, the initial prompt included, as the query takes it. */
   onInput?: (message: SDKUserMessage) => void;
+  commands?: SlashCommand[];
+  /** The tokens `getContextUsage()` reports, one reading per call in order. Absent, it always reports 42%. */
+  contextReadings?: { totalTokens: number; maxTokens: number }[];
   /** After the last group finishes, hang until the abort signal fires -- models a still-open query with a Background task keeping it alive. */
   hangAfterLast?: boolean;
 }
@@ -33,6 +36,7 @@ export function reactiveQuery(script: ReactiveScript): ClaudeEngineDeps["query"]
     const signal = options?.abortController?.signal;
     const liveTasks = new Set<string>();
     const stoppedTasks = new AsyncQueue<SDKMessage>();
+    const readings = [...(script.contextReadings ?? [])];
 
     const gen = (async function* (): AsyncGenerator<SDKMessage, void> {
       let mailbox: AsyncQueue<SDKUserMessage> | undefined;
@@ -93,11 +97,16 @@ export function reactiveQuery(script: ReactiveScript): ClaudeEngineDeps["query"]
       next: (...a: Parameters<typeof gen.next>) => gen.next(...a),
       return: (v?: void) => gen.return(v),
       throw: (e?: unknown) => gen.throw(e),
-      supportedCommands: async () => [],
+      supportedCommands: async () => script.commands ?? [],
       stopTask: async (taskId: string) => {
         if (liveTasks.has(taskId)) stoppedTasks.push(taskNotification(taskId, "stopped"));
       },
-      getContextUsage: async () => ({ percentage: 42 }),
+      getContextUsage: async () => {
+        if (!script.contextReadings) return { percentage: 42 };
+        const reading = readings.shift();
+        if (!reading) throw new Error("no context reading left");
+        return { ...reading, percentage: (reading.totalTokens / reading.maxTokens) * 100 };
+      },
     } as unknown as Query;
   };
 }

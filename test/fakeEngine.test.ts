@@ -83,6 +83,35 @@ const harness: EngineGuaranteeHarness = {
           : startBackgroundTaskAndFinish("bg-1", new Promise((resolve) => setTimeout(resolve, 20))),
     }),
 
+  makeContextPercentageEngine: () => ({
+    engine: new FakeEngine({ handlerFor: () => async () => ({ outcome: "success", contextPercentage: 25 }) }),
+    percentage: 25,
+  }),
+
+  makeCompactingEngine: () => ({
+    engine: new FakeEngine({
+      handlerFor: (_cause, text) =>
+        text === "/compact" ? compactAndFinish(160_000, 32_000, 16) : async () => ({ outcome: "success", contextPercentage: 80 }),
+    }),
+    prompts: ["hello", "/compact"],
+    compacted: 16,
+    ended: 16,
+  }),
+
+  makeLocalCommandEngine: () => ({
+    engine: new FakeEngine({
+      menu: { skills: [], localCommands: [{ name: "usage", description: "Show session usage", argumentHint: "" }] },
+      handlerFor: (_cause, text) =>
+        text === "/usage"
+          ? async (ctx) => {
+              ctx.emit({ type: "status", text: "Session usage" });
+              return { outcome: "success" };
+            }
+          : sayAndFinish("a reply"),
+    }),
+    command: "usage",
+  }),
+
   makeShowImageEngine: () => toolCallingEngine((ctx) => ctx.showImage(SHOW_IMAGE_CALL)),
 
   makeArchiveFileEngine: () => toolCallingEngine((ctx) => ctx.archiveFile(ARCHIVE_FILE_CALL)),
