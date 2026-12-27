@@ -95,8 +95,8 @@ export const copilotHarness: EngineGuaranteeHarness = {
     percentage: 8,
   }),
 
-  // Copilot's `compaction_complete` counts the conversation alone, so there
-  // is no reading of the whole context until the `usage_info` after it.
+  // `postCompactionTokens` leaves out the system prompt and tools, so only the
+  // `usage_info` after it is a reading of the whole context.
   makeCompactingEngine: () => ({
     engine: engineOn(
       new CommandRuntime([{ name: "compact", description: "Summarize conversation history", kind: "builtin" }], {
