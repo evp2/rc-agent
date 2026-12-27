@@ -1,5 +1,6 @@
 import type { CopilotEngine } from "../src/engine/copilot/adapter.ts";
 import type { CopilotCommand, CopilotSessionOptions } from "../src/engine/copilot/runtime.ts";
+import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
 import {
   backgroundComplete,
   engineOn,
@@ -10,17 +11,8 @@ import {
   recordedTasks,
   simpleTurn,
 } from "./copilotDoubles.ts";
-import {
-  ARCHIVE_FILE_CALL,
-  FORGET_CALL,
-  LIST_SIBLINGS_CALL,
-  QUESTION_CALL,
-  REMEMBER_CALL,
-  SEND_DISPATCH_CALL,
-  SHOW_IMAGE_CALL,
-  type ConnectorToolResult,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+import { connectorToolHooks, memoryToolHooks } from "./connectorToolHooks.ts";
+import { QUESTION_CALL, type EngineGuaranteeHarness } from "./engineGuaranteeSuite.ts";
 
 export const copilotHarness: EngineGuaranteeHarness = {
   makeSimpleEngine: () => engineOn(new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) })),
@@ -153,37 +145,14 @@ export const copilotHarness: EngineGuaranteeHarness = {
     return { engine: engineOn(runtime), answerText: () => answer };
   },
 
-  makeShowImageEngine: () => {
-    const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
-    return toolCallingEngine("show_image", toolUseId, { path, caption });
-  },
-
-  makeArchiveFileEngine: () => {
-    const { toolUseId, path } = ARCHIVE_FILE_CALL;
-    return toolCallingEngine("archive_file", toolUseId, { path });
-  },
-
-  makeListSiblingsEngine: () => toolCallingEngine("list_siblings", LIST_SIBLINGS_CALL.toolUseId, {}),
-
-  makeSendDispatchEngine: () => {
-    const { toolUseId, to, text } = SEND_DISPATCH_CALL;
-    return toolCallingEngine("send_dispatch", toolUseId, { to, text });
-  },
+  ...connectorToolHooks(toolCallingEngine),
 
   makePromptEngine: () => {
     const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) });
     return { engine: engineOn(runtime), promptText: () => runtime.sessions[0]?.sent[0] };
   },
 
-  makeRememberEngine: () => {
-    const { toolUseId, scope, name, description, content } = REMEMBER_CALL;
-    return toolCallingEngine("remember", toolUseId, { scope, name, description, content });
-  },
-
-  makeForgetEngine: () => {
-    const { toolUseId, scope, name } = FORGET_CALL;
-    return toolCallingEngine("forget", toolUseId, { scope, name });
-  },
+  ...memoryToolHooks(toolCallingEngine),
 
   makeStartupTextEngine: () => {
     const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) });

@@ -28,7 +28,7 @@ import { DISPATCH_HELD, forwardListSiblings, forwardSendDispatch, siblingsText }
 import { forgottenText, forwardForget, forwardRemember, rememberedText } from "./memoryTools";
 import { forwardShowImage, IMAGE_SHOWN } from "./showImageTool";
 
-export interface FakeToolResult {
+export interface ConnectorToolResult {
   text: string;
   isError: boolean;
 }
@@ -56,8 +56,7 @@ export interface FakeTurnContext {
   remember(memory: EngineMemory): Promise<RememberOutcome>;
   /** Like {@link showImage}, for a `forget` call and `onForget`. */
   forget(forget: EngineForget): Promise<ForgetOutcome>;
-  /** What the model was handed back for this Turn's latest connector tool call. */
-  readonly lastToolResult: FakeToolResult | undefined;
+  readonly lastToolResult: ConnectorToolResult | undefined;
   /** The memory text the session was opened with, as the model would have been given it. */
   readonly startupText: string | undefined;
   /**
@@ -144,7 +143,7 @@ export interface FakeEngineSession extends EngineSession {
 class TurnController implements FakeTurnContext {
   /** The Steer this Turn took, if any -- at most one: the Steer's own Turn replaces this one. */
   steeredText: string | undefined;
-  lastToolResult: FakeToolResult | undefined;
+  lastToolResult: ConnectorToolResult | undefined;
   private readonly steerWaiters: ((text: string) => void)[] = [];
   stopped = false;
   private readonly stopWaiters: (() => void)[] = [];
@@ -377,7 +376,7 @@ class FakeEngineSessionImpl implements FakeEngineSession {
     name: string,
     input: Record<string, unknown>,
     run: (signal: AbortSignal) => Promise<O>,
-    result: (outcome: O) => FakeToolResult,
+    result: (outcome: O) => ConnectorToolResult,
   ): Promise<O> {
     this.outbox.push({ type: "tool_use", toolUseId, name, input });
     const abortController = new AbortController();

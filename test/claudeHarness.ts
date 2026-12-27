@@ -1,6 +1,7 @@
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { ClaudeEngine } from "../src/engine/claude/adapter.ts";
+import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
 import {
   assistantText,
   compactBoundary,
@@ -13,15 +14,8 @@ import {
   taskStarted,
   userMessageText,
 } from "./claudeDoubles.ts";
-import {
-  ARCHIVE_FILE_CALL,
-  LIST_SIBLINGS_CALL,
-  QUESTION_CALL,
-  SEND_DISPATCH_CALL,
-  SHOW_IMAGE_CALL,
-  type ConnectorToolResult,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+import { connectorToolHooks } from "./connectorToolHooks.ts";
+import { QUESTION_CALL, type EngineGuaranteeHarness } from "./engineGuaranteeSuite.ts";
 import { reactiveQuery } from "./engineReactiveQuery.ts";
 
 export const claudeHarness: EngineGuaranteeHarness = {
@@ -154,22 +148,7 @@ export const claudeHarness: EngineGuaranteeHarness = {
     return { engine: new ClaudeEngine({ query, env: {} }), answerText: () => answer };
   },
 
-  makeShowImageEngine: () => {
-    const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
-    return toolCallingEngine("show_image", toolUseId, { path, caption });
-  },
-
-  makeArchiveFileEngine: () => {
-    const { toolUseId, path } = ARCHIVE_FILE_CALL;
-    return toolCallingEngine("archive_file", toolUseId, { path });
-  },
-
-  makeListSiblingsEngine: () => toolCallingEngine("list_siblings", LIST_SIBLINGS_CALL.toolUseId, {}),
-
-  makeSendDispatchEngine: () => {
-    const { toolUseId, to, text } = SEND_DISPATCH_CALL;
-    return toolCallingEngine("send_dispatch", toolUseId, { to, text });
-  },
+  ...connectorToolHooks(toolCallingEngine),
 
   makePromptEngine: () => {
     const received: string[] = [];

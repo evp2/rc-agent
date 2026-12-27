@@ -1,16 +1,9 @@
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
+import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
 import type { Engine } from "../src/engine/types.ts";
-import {
-  ARCHIVE_FILE_CALL,
-  FORGET_CALL,
-  LIST_SIBLINGS_CALL,
-  QUESTION_CALL,
-  REMEMBER_CALL,
-  SEND_DISPATCH_CALL,
-  SHOW_IMAGE_CALL,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+import { connectorToolHooks, memoryToolHooks } from "./connectorToolHooks.ts";
+import { QUESTION_CALL, type EngineGuaranteeHarness } from "./engineGuaranteeSuite.ts";
 import { callingTools, piEngineOn, startingShell, untilAborted } from "./piDoubles.ts";
 
 export const piHarness: EngineGuaranteeHarness = {
@@ -61,20 +54,7 @@ export const piHarness: EngineGuaranteeHarness = {
     const model = callingTools([{ name: "ask_user_question", args: { questions }, id }]);
     return { engine: piEngineOn(model.steps).engine, answerText: () => model.results().get(id)?.text };
   },
-  makeShowImageEngine: () => {
-    const { toolUseId: id, path, caption } = SHOW_IMAGE_CALL;
-    const model = callingTools([{ name: "show_image", args: { path, caption: caption! }, id }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(id) };
-  },
-  makeListSiblingsEngine: () => {
-    const model = callingTools([{ name: "list_siblings", args: {}, id: LIST_SIBLINGS_CALL.toolUseId }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(LIST_SIBLINGS_CALL.toolUseId) };
-  },
-  makeSendDispatchEngine: () => {
-    const { toolUseId: id, to, text } = SEND_DISPATCH_CALL;
-    const model = callingTools([{ name: "send_dispatch", args: { to, text }, id }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(id) };
-  },
+  ...connectorToolHooks(toolCallingEngine),
   makePromptEngine: () => {
     let prompt: string | undefined;
     const step: FauxResponseStep = (context) => {
@@ -84,16 +64,7 @@ export const piHarness: EngineGuaranteeHarness = {
     };
     return { engine: piEngineOn([step]).engine, promptText: () => prompt };
   },
-  makeRememberEngine: () => {
-    const { toolUseId: id, scope, name, description, content } = REMEMBER_CALL;
-    const model = callingTools([{ name: "remember", args: { scope, name, description, content }, id }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(id) };
-  },
-  makeForgetEngine: () => {
-    const { toolUseId: id, scope, name } = FORGET_CALL;
-    const model = callingTools([{ name: "forget", args: { scope, name }, id }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(id) };
-  },
+  ...memoryToolHooks(toolCallingEngine),
   makeStartupTextEngine: () => {
     let prompt: string | undefined;
     const step: FauxResponseStep = (context) => {
@@ -102,12 +73,16 @@ export const piHarness: EngineGuaranteeHarness = {
     };
     return { engine: piEngineOn([step]).engine, startupText: () => prompt };
   },
-  makeArchiveFileEngine: () => {
-    const { toolUseId: id, path } = ARCHIVE_FILE_CALL;
-    const model = callingTools([{ name: "archive_file", args: { path }, id }]);
-    return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(id) };
-  },
 };
+
+function toolCallingEngine(
+  name: string,
+  toolUseId: string,
+  args: Record<string, string>,
+): { engine: Engine; toolResult(): ConnectorToolResult | undefined } {
+  const model = callingTools([{ name, args, id: toolUseId }]);
+  return { engine: piEngineOn(model.steps).engine, toolResult: () => model.results().get(toolUseId) };
+}
 
 function releasedBySteer(engine: Engine, hook: () => void): Engine {
   return {

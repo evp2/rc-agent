@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { archivedText } from "../src/engine/archiveFileTool.ts";
+import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
 import { DISPATCH_HELD, siblingsText } from "../src/engine/dispatchTools.ts";
 import { forgetUnknownText, forgottenText, memoryFolderUnavailableText, memoryTooLargeText, rememberedText } from "../src/engine/memoryTools.ts";
 import { createMemoryStore } from "../src/memory/store.ts";
@@ -23,8 +24,8 @@ import type {
   EngineImage,
   EngineMemory,
   EngineQuestion,
-  ForgetOutcome,
   EngineSession,
+  ForgetOutcome,
   ListSiblingsOutcome,
   RememberOutcome,
   SendDispatchOutcome,
@@ -37,12 +38,16 @@ export const QUESTION_CALL: EngineQuestion = {
   questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false }],
 };
 
+const [ASKED] = QUESTION_CALL.questions;
+const CHOSEN = ASKED.options[1].label;
+const QUESTION_ANSWER: EngineAnswer = { answers: { [ASKED.question]: CHOSEN } };
+
 /** The `show_image` call every {@link EngineGuaranteeHarness.makeShowImageEngine} Turn makes. */
-export const SHOW_IMAGE_CALL: EngineImage = {
+export const SHOW_IMAGE_CALL = {
   toolUseId: "show-image-1",
   path: "/tmp/shot.png",
   caption: "the login page",
-};
+} satisfies EngineImage;
 
 /** The `archive_file` call every {@link EngineGuaranteeHarness.makeArchiveFileEngine} Turn makes. */
 export const ARCHIVE_FILE_CALL: EngineFile = {
@@ -87,12 +92,6 @@ const DISPATCH_COMMAND: CommandRecord = {
 
 /** The startup text every {@link EngineGuaranteeHarness.makeStartupTextEngine} session is opened with. */
 export const STARTUP_TEXT = "Memories you can open:\n- commit-style: How the person likes commits";
-
-/** What the SDK was handed back for a connector tool call, reduced to what every Engine's tool result carries. */
-export interface ConnectorToolResult {
-  text: string;
-  isError: boolean;
-}
 
 /**
  * What a test harness supplies so the suite can drive each guarantee against
@@ -177,6 +176,7 @@ function openOptions(
 }
 
 const TIMED_OUT = Symbol("timed out");
+
 async function nextWithin(
   iterator: AsyncIterator<EngineEvent>,
   collected: EngineEvent[],
@@ -192,7 +192,6 @@ async function nextWithin(
   return result;
 }
 
-
 /** Pulls from `iterator` until `predicate` matches an event, returning everything read (inclusive). Throws on timeout so a broken invariant fails fast rather than hanging the suite. */
 async function readUntil(
   iterator: AsyncIterator<EngineEvent>,
@@ -207,6 +206,7 @@ async function readUntil(
     if (predicate(result.value)) return collected;
   }
 }
+
 async function closeAndDrain(session: EngineSession, iterator: AsyncIterator<EngineEvent>): Promise<EngineEvent[]> {
   // An Adapter may drop events once closed, so a late duplicate gets time to arrive first.
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -218,7 +218,6 @@ async function closeAndDrain(session: EngineSession, iterator: AsyncIterator<Eng
     collected.push(result.value);
   }
 }
-
 
 function turnStarted(e: EngineEvent): e is Extract<EngineEvent, { type: "turn_started" }> {
   return e.type === "turn_started";
@@ -462,7 +461,7 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
           // Lets the reader below catch up with everything the Engine has emitted.
           await new Promise((resolve) => setTimeout(resolve, 20));
           edgesWhileAsked = events.filter((e) => turnStarted(e) || turnEnded(e)).map((e) => e.type);
-          return { answers: { "Which database?": "SQLite" } };
+          return QUESTION_ANSWER;
         },
       }),
     );
@@ -474,7 +473,7 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
     });
     assert.deepEqual(asked, [QUESTION_CALL]);
     assert.deepEqual(edgesWhileAsked, ["turn_started"], "the Turn had started, and stayed open for the Answer");
-    assert.match(answerText() ?? "", /SQLite/, "the Answer went back to the SDK");
+    assert.ok(answerText()?.includes(CHOSEN), "the Answer went back to the SDK");
     assert.equal(events.filter(turnEnded)[0].outcome, "success");
     await session.close();
   });
@@ -486,7 +485,7 @@ export function runEngineGuaranteeSuite(name: string, harness: EngineGuaranteeHa
       openOptions({
         onQuestion: async () => {
           asked++;
-          return { answers: { "Which database?": "SQLite" } };
+          return QUESTION_ANSWER;
         },
       }),
     );
