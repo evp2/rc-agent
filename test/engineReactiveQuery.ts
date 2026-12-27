@@ -15,6 +15,8 @@ export interface ReactiveScript {
    */
   subTurns: SDKMessage[][];
   selfStarted?: SDKMessage[];
+  /** Called with each message the adapter streams in, the initial prompt included, as the query takes it. */
+  onInput?: (message: SDKUserMessage) => void;
   /** After the last group finishes, hang until the abort signal fires -- models a still-open query with a Background task keeping it alive. */
   hangAfterLast?: boolean;
 }
@@ -37,9 +39,14 @@ export function reactiveQuery(script: ReactiveScript): ClaudeEngineDeps["query"]
       if (typeof prompt !== "string") {
         mailbox = new AsyncQueue<SDKUserMessage>();
         const iterable = prompt;
-        if ((await takeOne(iterable)) === undefined) return;
+        const first = await takeOne(iterable);
+        if (first === undefined) return;
+        script.onInput?.(first);
         void (async () => {
-          for await (const m of iterable) mailbox!.push(m);
+          for await (const m of iterable) {
+            script.onInput?.(m);
+            mailbox!.push(m);
+          }
         })();
       }
 
