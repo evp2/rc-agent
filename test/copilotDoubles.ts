@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import type { SessionEvent, ToolResultObject } from "@github/copilot-sdk";
 
+import { CopilotEngine } from "../src/engine/copilot/adapter.ts";
 import type {
   CopilotCommand,
   CopilotCommandResult,
@@ -301,4 +302,42 @@ export class FakeCopilotRuntime implements CopilotRuntime {
   async stop(): Promise<void> {
     this.stopped = true;
   }
+}
+
+export function engineOn(runtime: CopilotRuntime, model = "auto"): CopilotEngine {
+  return new CopilotEngine({ startRuntime: async () => runtime, model });
+}
+
+/** A Turn that runs until the adapter aborts it, then reports the abort the way Copilot does. */
+export const hangsUntilAborted: FakeSessionScript = {
+  onSend: (s) =>
+    s.emit([
+      event("user.message", { content: "go", delivery: "idle" }),
+      event("assistant.turn_start", { turnId: "0" }),
+      event("assistant.message", { messageId: "m", content: "working", toolRequests: [] }),
+    ]),
+  onAbort: (s) =>
+    s.emit([event("abort", { reason: "user_initiated" }), event("assistant.idle", { aborted: true })]),
+};
+
+const DETACHED_COMMAND = "sleep 8 && echo finished > done.txt";
+
+/** What Copilot listed while the recorded Turn ran: the detached shell, and the foreground echo beside it. */
+export function recordedTasks() {
+  return [
+    { id: "0", type: "shell", status: "running" as const, attachmentMode: "detached" as const, executionMode: "background" as const, description: "Start detached delayed marker", command: DETACHED_COMMAND, pid: 1 },
+    { id: "1", type: "shell", status: "running" as const, attachmentMode: "attached" as const, executionMode: "sync" as const, description: "Run foreground echo", command: "echo fg", pid: 2 },
+  ];
+}
+
+/**
+ * A recorded Turn that starts a detached shell and a foreground one, and the
+ * wake-up the shell's completion caused once that Turn had ended.
+ */
+export function backgroundComplete() {
+  const recording = loadFixture("background-complete");
+  const firstIdle = recording.findIndex((e) => e.type === "session.idle");
+  const turn = recording.slice(0, firstIdle + 1);
+  const wakeUp = recording.slice(firstIdle + 1).filter((e) => e.type !== "session.background_tasks_changed");
+  return { turn, wakeUp };
 }

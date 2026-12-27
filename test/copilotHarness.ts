@@ -1,0 +1,167 @@
+import type { CopilotEngine } from "../src/engine/copilot/adapter.ts";
+import {
+  backgroundComplete,
+  engineOn,
+  event,
+  FakeCopilotRuntime,
+  hangsUntilAborted,
+  recordedTasks,
+  simpleTurn,
+} from "./copilotDoubles.ts";
+import {
+  ARCHIVE_FILE_CALL,
+  FORGET_CALL,
+  LIST_SIBLINGS_CALL,
+  REMEMBER_CALL,
+  SEND_DISPATCH_CALL,
+  SHOW_IMAGE_CALL,
+  type ConnectorToolResult,
+  type EngineGuaranteeHarness,
+} from "./engineGuaranteeSuite.ts";
+
+export const copilotHarness: EngineGuaranteeHarness = {
+  makeSimpleEngine: () => engineOn(new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) })),
+
+  makeErroringEngine: () =>
+    engineOn(
+      new FakeCopilotRuntime({
+        onSend: (s) =>
+          s.emit([
+            event("user.message", { content: "go", delivery: "idle" }),
+            event("assistant.turn_start", { turnId: "0" }),
+            event("session.error", { errorType: "model", message: "model call failed" }),
+            event("assistant.idle", {}),
+          ]),
+      }),
+    ),
+
+  makeHangingEngine: () => engineOn(new FakeCopilotRuntime(hangsUntilAborted)),
+
+  makeQueueingEngine: () =>
+    engineOn(new FakeCopilotRuntime({ onSend: (s, _p, i) => s.emit(simpleTurn(i === 0 ? "first" : "second")) })),
+
+  // The first Command's Turn runs until interrupted; the Steer waits in
+  // Copilot's queue, and the interrupt runs it in the Turn's place.
+  makeSteerableEngine: () =>
+    engineOn(
+      new FakeCopilotRuntime({
+        onSend: (s, p, i) => i === 0 && hangsUntilAborted.onSend!(s, p, i),
+        onInterrupt: (s) => {
+          s.emit([
+            event("abort", { reason: "user_abort" }),
+            event("user.message", { content: "a correction", delivery: "queued" }),
+            ...simpleTurn("corrected").slice(1),
+          ]);
+        },
+      }),
+    ),
+
+  killsBackgroundTasks: true,
+  makeBackgroundTaskEngine: () =>
+    engineOn(
+      new FakeCopilotRuntime({
+        ...hangsUntilAborted,
+        onSend: (s) => {
+          s.tasks = [
+            { id: "bg-1", type: "shell", status: "running", attachmentMode: "detached", description: "dev server" },
+          ];
+          s.emit([
+            event("user.message", { content: "go", delivery: "idle" }),
+            event("assistant.turn_start", { turnId: "0" }),
+            event("session.background_tasks_changed", {}),
+          ]);
+        },
+      }),
+    ),
+
+  makeWakingBackgroundTaskEngine: () => {
+    const { turn, wakeUp } = backgroundComplete();
+    return engineOn(
+      new FakeCopilotRuntime({
+        onSend: (s) => {
+          s.tasks = recordedTasks();
+          s.emit(turn);
+          setTimeout(() => s.emit(wakeUp), 20);
+        },
+      }),
+    );
+  },
+
+  makeShowImageEngine: () => {
+    const { toolUseId, path, caption } = SHOW_IMAGE_CALL;
+    return toolCallingEngine("show_image", toolUseId, { path, caption });
+  },
+
+  makeArchiveFileEngine: () => {
+    const { toolUseId, path } = ARCHIVE_FILE_CALL;
+    return toolCallingEngine("archive_file", toolUseId, { path });
+  },
+
+  makeListSiblingsEngine: () => toolCallingEngine("list_siblings", LIST_SIBLINGS_CALL.toolUseId, {}),
+
+  makeSendDispatchEngine: () => {
+    const { toolUseId, to, text } = SEND_DISPATCH_CALL;
+    return toolCallingEngine("send_dispatch", toolUseId, { to, text });
+  },
+
+  makePromptEngine: () => {
+    const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) });
+    return { engine: engineOn(runtime), promptText: () => runtime.sessions[0]?.sent[0] };
+  },
+
+  makeRememberEngine: () => {
+    const { toolUseId, scope, name, description, content } = REMEMBER_CALL;
+    return toolCallingEngine("remember", toolUseId, { scope, name, description, content });
+  },
+
+  makeForgetEngine: () => {
+    const { toolUseId, scope, name } = FORGET_CALL;
+    return toolCallingEngine("forget", toolUseId, { scope, name });
+  },
+
+  makeStartupTextEngine: () => {
+    const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(simpleTurn()) });
+    return {
+      engine: engineOn(runtime),
+      startupText: () => {
+        const message = runtime.sessions[0]?.options.systemMessage;
+        return message && message.mode !== "replace" ? message.content : undefined;
+      },
+    };
+  },
+};
+
+/**
+ * Copilot starts the call, the SDK runs the registered handler, and only
+ * once it has replied does the call complete and the Turn go on.
+ */
+function toolCallingEngine(
+  toolName: string,
+  toolUseId: string,
+  args: Record<string, unknown>,
+): { engine: CopilotEngine; toolResult(): ConnectorToolResult | undefined } {
+  let seen: ConnectorToolResult | undefined;
+  const engine = engineOn(
+    new FakeCopilotRuntime({
+      onSend: async (s) => {
+        s.emit([
+          event("user.message", { content: "go", delivery: "idle" }),
+          event("assistant.turn_start", { turnId: "0" }),
+          event("tool.execution_start", { toolCallId: toolUseId, toolName, arguments: args }),
+        ]);
+        const reply = await s.callTool(toolName, args, toolUseId);
+        seen =
+          "error" in reply
+            ? { text: reply.error, isError: true }
+            : typeof reply.result === "string"
+              ? { text: reply.result, isError: false }
+              : { text: reply.result.textResultForLlm, isError: reply.result.resultType !== "success" };
+        s.emit([
+          event("tool.execution_complete", { toolCallId: toolUseId, success: !seen.isError, result: { content: seen.text } }),
+          ...simpleTurn("done").slice(2),
+        ]);
+      },
+    }),
+  );
+  return { engine, toolResult: () => seen };
+}
