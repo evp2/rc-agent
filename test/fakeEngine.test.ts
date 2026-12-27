@@ -11,16 +11,15 @@ import {
   startBackgroundTaskAndFinish,
   useToolAndFinish,
   type FakeEngineSession,
+  type FakeTurnContext,
 } from "../src/engine/fakeEngine.ts";
-import { archivedText } from "../src/engine/archiveFileTool.ts";
-import { forgottenText, rememberedText } from "../src/engine/memoryTools.ts";
-import { IMAGE_SHOWN } from "../src/engine/showImageTool.ts";
 import type { EngineAnswer, EngineEvent, EngineQuestion } from "../src/engine/types.ts";
 import {
   ARCHIVE_FILE_CALL,
   FORGET_CALL,
   REMEMBER_CALL,
   runEngineGuaranteeSuite,
+  SEND_DISPATCH_CALL,
   SHOW_IMAGE_CALL,
   type ConnectorToolResult,
   type EngineGuaranteeHarness,
@@ -28,6 +27,18 @@ import {
 
 function noQuestionsExpected() {
   return () => new Promise<EngineAnswer>(() => undefined);
+}
+
+function toolCallingEngine(call: (ctx: FakeTurnContext) => Promise<unknown>) {
+  let seen: ConnectorToolResult | undefined;
+  const engine = new FakeEngine({
+    handlerFor: () => async (ctx) => {
+      await call(ctx);
+      seen = ctx.lastToolResult;
+      return { outcome: "success" };
+    },
+  });
+  return { engine, toolResult: () => seen };
 }
 
 const harness: EngineGuaranteeHarness = {
@@ -50,54 +61,48 @@ const harness: EngineGuaranteeHarness = {
       handlerFor: (cause) => (cause === "steer" ? sayAndFinish("corrected") : hangUntilStopped()),
     }),
 
+  killsBackgroundTasks: true,
+
   makeBackgroundTaskEngine: () =>
     new FakeEngine({
       handlerFor: () => async (ctx) => {
         ctx.emit({ type: "task_started", taskId: "bg-1", description: "a long job", ambient: false });
         await ctx.waitForStop();
-        // Mirrors a real Engine, whose abort kills its Background children
-        // too -- with no further event ever coming from them on its own.
-        ctx.emit({ type: "task_settled", taskId: "bg-1", status: "stopped", ambient: false });
         return { outcome: "stopped" };
       },
     }),
 
-  makeShowImageEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.showImage(SHOW_IMAGE_CALL);
-        seen = outcome.shown ? { text: IMAGE_SHOWN, isError: false } : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
+  makeWakingBackgroundTaskEngine: () =>
+    new FakeEngine({
+      wakesOnSettle: true,
+      handlerFor: (cause) =>
+        cause === "engine"
+          ? sayAndFinish("it finished")
+          : startBackgroundTaskAndFinish("bg-1", new Promise((resolve) => setTimeout(resolve, 20))),
+    }),
 
-  makeRememberEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.remember(REMEMBER_CALL);
-        seen = outcome.saved
-          ? { text: rememberedText(REMEMBER_CALL.scope, outcome.index, outcome.replaced), isError: false }
-          : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
-  },
+  makeShowImageEngine: () => toolCallingEngine((ctx) => ctx.showImage(SHOW_IMAGE_CALL)),
 
-  makeForgetEngine: () => {
-    let seen: ConnectorToolResult | undefined;
+  makeArchiveFileEngine: () => toolCallingEngine((ctx) => ctx.archiveFile(ARCHIVE_FILE_CALL)),
+
+  makeListSiblingsEngine: () => toolCallingEngine((ctx) => ctx.listSiblings()),
+
+  makeSendDispatchEngine: () =>
+    toolCallingEngine((ctx) => ctx.sendDispatch({ to: SEND_DISPATCH_CALL.to, text: SEND_DISPATCH_CALL.text })),
+
+  makeRememberEngine: () => toolCallingEngine((ctx) => ctx.remember(REMEMBER_CALL)),
+
+  makeForgetEngine: () => toolCallingEngine((ctx) => ctx.forget(FORGET_CALL)),
+
+  makePromptEngine: () => {
+    let seen: string | undefined;
     const engine = new FakeEngine({
       handlerFor: () => async (ctx) => {
-        const outcome = await ctx.forget(FORGET_CALL);
-        seen = outcome.forgotten ? { text: forgottenText(FORGET_CALL.scope, outcome.index), isError: false } : { text: outcome.reason, isError: true };
+        seen = ctx.text;
         return { outcome: "success" };
       },
     });
-    return { engine, toolResult: () => seen };
+    return { engine, promptText: () => seen };
   },
 
   makeStartupTextEngine: () => {
@@ -109,20 +114,6 @@ const harness: EngineGuaranteeHarness = {
       },
     });
     return { engine, startupText: () => seen };
-  },
-
-  makeArchiveFileEngine: () => {
-    let seen: ConnectorToolResult | undefined;
-    const engine = new FakeEngine({
-      handlerFor: () => async (ctx) => {
-        const outcome = await ctx.archiveFile(ARCHIVE_FILE_CALL);
-        seen = outcome.archived
-          ? { text: archivedText(outcome.filename, outcome.byteLength), isError: false }
-          : { text: outcome.reason, isError: true };
-        return { outcome: "success" };
-      },
-    });
-    return { engine, toolResult: () => seen };
   },
 };
 
