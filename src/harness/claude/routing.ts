@@ -44,6 +44,8 @@ const DEVELOPERS_SETTINGS = [
   "autoMemoryEnabled",
   "autoMemoryDirectory",
   "cleanupPeriodDays",
+  "attribution",
+  "includeCoAuthoredBy",
 ] as const satisfies (keyof Settings)[];
 
 type SettingsFile = Record<string, unknown> & { env?: Record<string, string> };
@@ -58,7 +60,7 @@ export function userConfigDir(env: NodeJS.ProcessEnv): string {
 
 const userSettingsPath = (env: NodeJS.ProcessEnv): string => join(userConfigDir(env), "settings.json");
 
-/** The user's settings file isn't loaded, so what it says about the model, memory and keeping transcripts is passed on. */
+/** The user's settings file isn't loaded, so what it says about the model, memory, transcripts and attribution is passed on. */
 export function developersOwn(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; settings: Settings } {
   const user = readSettings(userSettingsPath(env));
   return {

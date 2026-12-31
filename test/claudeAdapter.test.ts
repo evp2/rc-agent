@@ -1362,10 +1362,10 @@ test("ClaudeHarness: no Command reaches Claude if the developer's own values can
   await session.close();
 });
 
-test("ClaudeHarness: with a setup, the developer's own settings for the model, memory and transcripts are passed on, and no others", async () => {
+test("ClaudeHarness: with a setup, the developer's own settings for the model, memory, transcripts and attribution are passed on, and no others", async () => {
   const home = mkdtempSync(join(tmpdir(), "crc-claude-home-"));
   mkdirSync(join(home, ".claude"));
-  const kept = { model: "opus", effortLevel: "high", autoMemoryEnabled: false, cleanupPeriodDays: 365 };
+  const kept = { model: "opus", effortLevel: "high", autoMemoryEnabled: false, cleanupPeriodDays: 365, attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false };
   writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ ...kept, outputStyle: "Pirate", hooks: {}, env: { OWN: "1" } }));
   const options = await optionsOfOneTurn({ setup: declaredSetup().setup }, { HOME: home });
   const settings = options.settings as Record<string, unknown>;

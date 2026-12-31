@@ -217,7 +217,8 @@ Claude:
   load when the worktree has none.
 - The project's other Claude settings, such as `permissions` and `outputStyle`,
   still apply. Of your own `~/.claude/settings.json`, only `env` and the settings
-  for the model, effort, memory and transcript clean-up do.
+  for the model, effort, memory, transcript clean-up and commit and PR
+  attribution do.
 - A project can't redirect model requests or run a credential helper. A variable
   it sets for that takes your value instead, or is empty if you have none, for
   the commands Claude runs too. A credential helper in your own settings, such as
