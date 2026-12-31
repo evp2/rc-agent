@@ -14,7 +14,18 @@ Before adding a Harness or changing an Adapter under `src/harness/`, read the
 The Claude, Copilot and Pi SDKs are pinned, and each has a contract test under
 `test/contract/` that runs the adapter against the real pinned package. After a
 bump, run `npm run test:contract` with a live credential for the SDK you
-bumped. For Pi (`@earendil-works/pi-agent-core`, `pi-ai` and `pi-coding-agent`,
+bumped. No workflow runs the Claude and Pi ones, so run those yourself.
+
+Copilot has two SDKs, both pinned. `@github/copilot-sdk` (v1) drives CLIs that
+speak protocol 3 and `@microsoft/copilot-sdk` (v2) those that speak protocol 4,
+which start at CLI 1.0.113. The connector tries v1 first and moves to v2 when
+the CLI turns out to be newer. The tests choose the same way, so the CLI on the
+PATH decides which SDK they cover: after bumping either SDK, run them on a CLI
+from each side. The "Copilot SDK contract" workflow does that. It is started by hand,
+because each run spends Copilot quota, and signs in with the
+`COPILOT_CONTRACT_TOKEN` secret.
+
+For Pi (`@earendil-works/pi-agent-core`, `pi-ai` and `pi-coding-agent`,
 bumped together), `pi.contract.ts` needs `ANTHROPIC_API_KEY`, a `pi` login for
 anthropic or github-copilot, or AWS credentials for Bedrock. Without one it
 skips, which is not a pass. It runs in a throwaway Pi home, so it never writes
@@ -36,7 +47,7 @@ Run `npm run test:setup` after a bump too. It checks what a declared Harness
 setup gives each Harness on the real SDK runtime, with a local fake model, so it
 needs no credential. Only one Copilot test skips, unless it runs on the CLI.
 
-For Copilot it runs on the SDK's bundled runtime, while the connector normally
+For Copilot it runs on v1's bundled runtime, while the connector normally
 drives the installed `copilot` CLI, which updates on its own. After a CLI update
 as well as after an SDK bump, run the suite on the CLI too:
 

@@ -3,9 +3,10 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { CopilotClient, type ResumeSessionConfig, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
+import * as V2 from "@microsoft/copilot-sdk";
 
 import { CopilotHarness } from "../../src/harness/copilot/adapter.ts";
-import { type CopilotRuntime, runtimeOn } from "../../src/harness/copilot/runtime.ts";
+import { type CopilotRuntime, onEitherSdk, startV1, startV2 } from "../../src/harness/copilot/runtime.ts";
 import type { Harness } from "../../src/harness/types.ts";
 import { AGENT, type ExactnessRig, PRINT_SECRET, SHELL_CALL, type World } from "./exactnessSuite.ts";
 import { startOpenAiModel } from "./openAiModel.ts";
@@ -15,35 +16,62 @@ import { putFile } from "../files.ts";
 const CLI = process.env.COPILOT_SETUP_CLI;
 export const MODEL = "fake-model";
 
+const LISTED_MODEL = {
+  id: MODEL,
+  name: MODEL,
+  capabilities: { supports: { vision: false, reasoningEffort: true }, limits: { max_context_window_tokens: 100_000 } },
+  supportedReasoningEfforts: ["low" as const, "high" as const],
+};
+
+const providerFor = (world: World) => ({ type: "openai" as const, baseUrl: `${world.modelUrl}/v1`, apiKey: "not-a-key" });
+
 /** Sends every session to the fake model, and offers that model without a login. */
 class OfflineClient extends CopilotClient {
-  constructor(private readonly world: World, env = machineEnv(world), private readonly beforeSession = () => {}) {
+  constructor(private readonly world: World, env: NodeJS.ProcessEnv, private readonly beforeSession: () => void) {
     super({
       ...(CLI ? { connection: RuntimeConnection.forStdio({ path: CLI }) } : {}),
       useLoggedInUser: false,
       env,
-      onListModels: () => [
-        {
-          id: MODEL,
-          name: MODEL,
-          capabilities: { supports: { vision: false, reasoningEffort: true }, limits: { max_context_window_tokens: 100_000 } },
-          supportedReasoningEfforts: ["low", "high"],
-        },
-      ],
+      onListModels: () => [LISTED_MODEL],
     });
-  }
-
-  private get provider() {
-    return { type: "openai" as const, baseUrl: `${this.world.modelUrl}/v1`, apiKey: "not-a-key" };
   }
 
   override createSession(config: SessionConfig) {
     this.beforeSession();
-    return super.createSession({ ...config, provider: this.provider });
+    return super.createSession({ ...config, provider: providerFor(this.world) });
   }
 
   override resumeSession(id: string, config: ResumeSessionConfig) {
-    return super.resumeSession(id, { ...config, provider: this.provider });
+    return super.resumeSession(id, { ...config, provider: providerFor(this.world) });
+  }
+}
+
+class OfflineClientV2 extends V2.CopilotClient {
+  constructor(private readonly world: World, env: NodeJS.ProcessEnv, private readonly beforeSession: () => void) {
+    super({
+      mode: "coding-agent",
+      runtime: V2.RuntimeConnection.forSpawnedStdio({ path: CLI, env }),
+      github: { useLoggedInUser: false },
+      models: { onListModels: () => [LISTED_MODEL] },
+    });
+  }
+
+  private onFakeModel<Options extends V2.SessionOptionsBase>(options: Options) {
+    const inference: V2.SessionInferenceOptions = {
+      ...options.inference,
+      providers: [{ name: "fake", ...providerFor(this.world) }],
+      models: [{ id: MODEL, provider: "fake", capabilities: LISTED_MODEL.capabilities }],
+    };
+    return { ...options, model: `fake/${MODEL}`, inference };
+  }
+
+  override createSession(options: V2.CreateSessionOptions) {
+    this.beforeSession();
+    return super.createSession(this.onFakeModel(options));
+  }
+
+  override resumeSession(id: string, options: V2.ResumeSessionOptions) {
+    return super.resumeSession(id, this.onFakeModel(options));
   }
 }
 
@@ -61,10 +89,11 @@ export function machineEnv({ homeDir, binDir, env }: World): NodeJS.ProcessEnv {
 }
 
 /** `beforeSession` runs when a new session is about to be asked for, with everything it depends on already read. */
-export async function startRuntime(world: World, env: NodeJS.ProcessEnv, beforeSession?: () => void): Promise<CopilotRuntime> {
-  const client = new OfflineClient(world, env, beforeSession);
-  await client.start();
-  return runtimeOn(client);
+export function startRuntime(world: World, env: NodeJS.ProcessEnv, beforeSession = () => {}): Promise<CopilotRuntime> {
+  return onEitherSdk(
+    () => startV1(new OfflineClient(world, env, beforeSession)),
+    () => startV2(new OfflineClientV2(world, env, beforeSession)),
+  );
 }
 
 const skill = (name: string, marker: string) => `---\nname: ${name}\ndescription: ${marker}\n---\n${marker}\n`;
@@ -73,10 +102,16 @@ const touch = (path: string) => ({ version: 1, hooks: { sessionStart: [{ type: "
 
 /** Installs the plugin the way a developer does, into the throwaway home. */
 export async function installPlugin(world: World, folder: string): Promise<void> {
-  const client = new OfflineClient(world);
-  await client.start();
-  await client.rpc.plugins.install({ source: folder });
-  await client.stop();
+  const installOn = async (client: OfflineClient | OfflineClientV2) => {
+    await client.start();
+    await client.rpc.plugins.install({ source: folder });
+    await client.stop();
+  };
+  const env = machineEnv(world);
+  await onEitherSdk(
+    () => installOn(new OfflineClient(world, env, () => {})),
+    () => installOn(new OfflineClientV2(world, env, () => {})),
+  );
 }
 
 export const copilotExactness: ExactnessRig = {
@@ -91,6 +126,9 @@ export const copilotExactness: ExactnessRig = {
     ),
   harness: (world) => {
     if (!existsSync(join(world.projectDir, ".git"))) execFileSync("git", ["init", "-q", world.projectDir]);
+    // Copilot loads more from a folder the developer has trusted.
+    const config = join(world.homeDir, ".copilot", "config.json");
+    if (!existsSync(config)) putFile(config, { trustedFolders: [world.projectDir] });
     const fresh = () =>
       new CopilotHarness({ startRuntime: (env) => startRuntime(world, env), model: MODEL, projectDir: world.projectDir, env: machineEnv(world) });
     const harness = fresh();

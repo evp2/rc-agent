@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { chooseRuntime, clearConversation, resolveModelSettings, runtimeOn, sdkSessionConfig } from "../src/harness/copilot/runtime.ts";
+import { chooseRuntime, clearConversation, exactSessionConfig, resolveModelSettings, sdkSessionConfig, startCopilotRuntime, startV1, v2SessionOptions } from "../src/harness/copilot/runtime.ts";
 import type { CopilotClient, CurrentModel } from "@github/copilot-sdk";
 
 function binDirWithCopilot(): string {
@@ -211,8 +211,8 @@ test("a server that needs a sign-in is reported as such, even when Copilot gives
     { name: "fine", status: "connected" },
   ];
   const session = { rpc: { options: { update: async () => ({}) }, mcp: { list: async () => ({ servers }) } } };
-  const client = { rpc: { user: { settings: { get: async () => ({ settings: {} }) } } }, createSession: async () => session };
-  const opened = await runtimeOn(client as unknown as CopilotClient).createSession({
+  const client = { start: async () => undefined, rpc: { user: { settings: { get: async () => ({ settings: {} }) } } }, createSession: async () => session };
+  const opened = await (await startV1(client as unknown as CopilotClient)).createSession({
     model: "auto",
     workingDirectory: "/p",
     onPermissionRequest: () => ({ kind: "approve-once" }),
@@ -222,4 +222,128 @@ test("a server that needs a sign-in is reported as such, even when Copilot gives
     { name: "locked", reason: "needs sign-in" },
     { name: "gone", reason: "refused" },
   ]);
+});
+
+/** A `copilot` that reports `protocol`, or exits at once when that is undefined, and logs each start. */
+function fakeCli(protocol: number | undefined) {
+  const dir = mkdtempSync(join(tmpdir(), "crc-copilot-fake-"));
+  const cliPath = join(dir, "copilot");
+  const log = join(dir, "starts");
+  writeFileSync(
+    cliPath,
+    `#!${process.execPath}
+require("node:fs").appendFileSync(${JSON.stringify(log)}, "start\\n");
+const protocolVersion = ${protocol};
+if (protocolVersion === undefined) process.exit(3);
+let input = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  input = Buffer.concat([input, chunk]);
+  for (;;) {
+    const end = input.indexOf("\\r\\n\\r\\n");
+    if (end < 0) return;
+    const length = Number(/Content-Length: (\\d+)/i.exec(input.subarray(0, end).toString())[1]);
+    if (input.length < end + 4 + length) return;
+    const { id } = JSON.parse(input.subarray(end + 4, end + 4 + length).toString());
+    input = input.subarray(end + 4 + length);
+    if (id === undefined) continue;
+    const reply = JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true, protocolVersion, version: "0.0.0", isAuthenticated: true } });
+    process.stdout.write("Content-Length: " + Buffer.byteLength(reply) + "\\r\\n\\r\\n" + reply);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+  );
+  chmodSync(cliPath, 0o755);
+  const starts = () => (existsSync(log) ? readFileSync(log, "utf-8").trim().split("\n").length : 0);
+  return { provider: { type: "copilot" as const, model: "auto", cliPath }, starts };
+}
+
+const NO_TOKEN = { ...process.env, COPILOT_GITHUB_TOKEN: undefined };
+
+test("a CLI on protocol 3 is driven at the first attempt", async () => {
+  const { provider, starts } = fakeCli(3);
+  const runtime = await startCopilotRuntime(provider, NO_TOKEN);
+  assert.equal((await runtime.authStatus()).isAuthenticated, true);
+  await runtime.stop();
+  assert.equal(starts(), 1);
+});
+
+test("a CLI on protocol 4 is started again on the SDK that speaks it", async () => {
+  const { provider, starts } = fakeCli(4);
+  const runtime = await startCopilotRuntime(provider, NO_TOKEN);
+  assert.equal((await runtime.authStatus()).isAuthenticated, true);
+  await runtime.stop();
+  assert.equal(starts(), 2);
+});
+
+test("a CLI too old for either SDK, or one that won't start, is not tried again", async () => {
+  const old = fakeCli(2);
+  await assert.rejects(startCopilotRuntime(old.provider, NO_TOKEN), /supports versions 3-3, but server reports version 2/);
+  assert.equal(old.starts(), 1);
+  const broken = fakeCli(undefined);
+  await assert.rejects(startCopilotRuntime(broken.provider, NO_TOKEN));
+  assert.equal(broken.starts(), 1);
+});
+
+test("a CLI newer than both SDKs fails with the newer SDK's reason", async () => {
+  const { provider } = fakeCli(5);
+  await assert.rejects(startCopilotRuntime(provider, NO_TOKEN), /supports versions 4-4, but server reports version 5/);
+});
+
+test("the token path stays on the bundled runtime's own SDK, whatever protocol it meets", async () => {
+  const { provider, starts } = fakeCli(4);
+  const env = { ...process.env, COPILOT_GITHUB_TOKEN: "github_pat_x", COPILOT_CLI_PATH: provider.cliPath };
+  await assert.rejects(startCopilotRuntime({ type: "copilot", model: "auto" }, env), /supports versions 3-3, but server reports version 4/);
+  assert.equal(starts(), 1);
+});
+
+test("v2 takes the whole session configuration, in groups of its own", () => {
+  const onPermissionRequest = () => ({ kind: "approve-once" as const });
+  const flat = {
+    ...sdkSessionConfig({
+      model: "m",
+      workingDirectory: "/p",
+      onPermissionRequest,
+      onUserInputRequest: async () => ({ answer: "x", wasFreeform: false }),
+      tools: [{ name: "show_image", handler: () => "ok" }],
+      systemMessage: { mode: "append", content: "notes" },
+      reasoningEffort: "low",
+      contextTier: "long_context",
+    }),
+    ...exactSessionConfig(
+      {
+        declaredDir: "/d",
+        skillDirectories: ["/s"],
+        mcpServers: { local: { type: "stdio", command: "x", args: [], tools: ["*"] } },
+        builtInSkills: true,
+        builtInMcpServers: false,
+        declaredAgents: [],
+        projectFolders: [],
+      },
+      [{ name: "helper", prompt: "p" }],
+    ),
+    disabledMcpServers: ["stray"],
+    commands: [{ name: "clear", handler: () => undefined }],
+  };
+  assert.deepEqual(v2SessionOptions(flat), {
+    clientName: "rc-agent",
+    model: "m",
+    workingDirectory: "/p",
+    enableConfigDiscovery: false,
+    systemMessage: flat.systemMessage,
+    permissions: { onRequest: onPermissionRequest },
+    interaction: {
+      askUserVariant: "legacy",
+      onUserInputRequest: flat.onUserInputRequest,
+      onElicitationRequest: flat.onElicitationRequest,
+      commands: flat.commands,
+    },
+    tools: { definitions: flat.tools },
+    inference: { reasoningEffort: "low", contextTier: "long_context" },
+    hooks: { enableRepositoryHooks: false },
+    skills: { enabled: true, directories: ["/s"] },
+    state: { memory: { enabled: false } },
+    agents: { definitions: flat.customAgents },
+    mcp: { servers: flat.mcpServers, disabledServers: ["stray"] },
+  });
 });

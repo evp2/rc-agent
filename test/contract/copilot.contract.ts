@@ -1,24 +1,25 @@
 /**
  * Contract test for the Copilot adapter: drives {@link CopilotHarness} against
- * the installed `copilot` CLI through the exactly-pinned `@github/copilot-sdk`.
+ * the installed `copilot` CLI through whichever pinned SDK speaks its protocol.
  * Everything else under test/ replays recorded session events through a fake
  * runtime; this is the inverse, so a CLI or SDK bump that breaks the
  * adapter's assumptions fails here rather than on a developer's phone.
  *
- * Spends a few premium requests. Not part of `npm test`, which stays offline.
+ * Spends Copilot quota. Not part of `npm test`, which stays offline.
  * Run with `npm run test:contract`. Skipped when the CLI isn't installed or
- * signed in.
+ * signed in, unless `CONTRACT_REQUIRED` is set, which makes that a failure.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { CopilotClient, type CopilotSession, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
+import * as V2 from "@microsoft/copilot-sdk";
 
 import { CopilotHarness } from "../../src/harness/copilot/adapter";
-import { chooseRuntime, resolveCliPath, runtimeOn, startCopilotRuntime } from "../../src/harness/copilot/runtime";
+import { chooseRuntime, onEitherSdk, resolveCliPath, startCopilotRuntime, startV1, startV2 } from "../../src/harness/copilot/runtime";
 import type { HarnessAnswer, HarnessEvent, HarnessQuestion, HarnessSession } from "../../src/harness/types";
 import type { CopilotProviderConfig } from "../../src/provider";
 import { answersFromDeclaredSetup, DECLARED_SERVER } from "./declaredSetup";
@@ -49,6 +50,11 @@ function signedIn(): Promise<boolean> {
     }
   })();
   return signedInCheck;
+}
+
+function skip(t: TestContext, reason: string): void {
+  if (process.env.CONTRACT_REQUIRED) assert.fail(reason);
+  t.skip(reason);
 }
 
 const SKIP = "no signed-in `copilot` CLI -- run `copilot login` to exercise the Copilot contract";
@@ -86,7 +92,7 @@ function workDir(): string {
 }
 
 test("CopilotHarness: with only `copilot login`, the installed CLI reaches an authenticated session and runs a Turn with token Usage and no dollars", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const session = await openOn(loginHarness(), workDir());
   const it = session.events[Symbol.asyncIterator]();
   session.send("Reply with the single word OK and nothing else.");
@@ -108,7 +114,7 @@ test("CopilotHarness: with only `copilot login`, the installed CLI reaches an au
 
 test("CopilotHarness: with COPILOT_GITHUB_TOKEN, the bundled runtime authenticates on the token", async (t) => {
   const token = process.env.COPILOT_GITHUB_TOKEN;
-  if (!token) return t.skip("COPILOT_GITHUB_TOKEN is not set");
+  if (!token) return skip(t, "COPILOT_GITHUB_TOKEN is not set");
   assert.equal(chooseRuntime(PROVIDER).kind, "bundled");
   const harness = new CopilotHarness({ startRuntime: () => startCopilotRuntime(PROVIDER), model: PROVIDER.model, projectDir: process.cwd(), env: process.env });
   await harness.verify();
@@ -117,7 +123,7 @@ test("CopilotHarness: with COPILOT_GITHUB_TOKEN, the bundled runtime authenticat
 });
 
 test("CopilotHarness: Stop ends the Turn promptly and cancels a detached shell started in it", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const marker = join(dir, "detached-finished.txt");
   const session = await openOn(loginHarness(), dir);
@@ -163,7 +169,7 @@ test("CopilotHarness: Stop ends the Turn promptly and cancels a detached shell s
 });
 
 test("CopilotHarness: a Conversation resumes across a runtime restart and remembers earlier Turns", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const first = await openOn(loginHarness(), dir);
   const firstEvents = first.events[Symbol.asyncIterator]();
@@ -191,7 +197,7 @@ test("CopilotHarness: a Conversation resumes across a runtime restart and rememb
 });
 
 test("CopilotHarness: /clear empties the Conversation, which keeps its id and forgets earlier Turns", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const session = await openOn(loginHarness(), dir);
   // A failed assertion would otherwise leave the runtime, and the test, running.
@@ -221,7 +227,7 @@ test("CopilotHarness: /clear empties the Conversation, which keeps its id and fo
 });
 
 test("CopilotHarness: a Conversation Copilot doesn't have opens fresh and is reported as lost", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const session = await openOn(loginHarness(), workDir(), "00000000-0000-0000-0000-000000000000");
   const [conversation] = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "conversation");
   await session.close();
@@ -235,7 +241,7 @@ function turnsEnded(count: number): (e: HarnessEvent) => boolean {
 }
 
 test("CopilotHarness: a Steer lets the running tool call finish, cuts the Turn there, and runs next", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const session = await openOn(loginHarness(), workDir());
   const it = session.events[Symbol.asyncIterator]();
   const steps = [1, 2, 3, 4, 5].map((i) => `\`sleep 4 && echo step${i}\``).join(", then ");
@@ -271,7 +277,7 @@ test("CopilotHarness: a Steer lets the running tool call finish, cuts the Turn t
 const ASK = "Use the ask_user tool to ask me whether I prefer red or blue, offering exactly those two choices. After I answer, reply with just my answer in uppercase.";
 
 test("CopilotHarness: a question reaches onQuestion as a one-question Question, and its answer resolves the Turn", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const asked: HarnessQuestion[] = [];
   const session = await loginHarness().open({
     projectDir: workDir(),
@@ -299,7 +305,7 @@ test("CopilotHarness: a question reaches onQuestion as a one-question Question, 
 });
 
 test("CopilotHarness: Stop with a question pending ends the Turn, and the session carries on with nothing stale", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   let withdrawn: AbortSignal | undefined;
   const session = await loginHarness().open({
     projectDir: workDir(),
@@ -331,7 +337,7 @@ test("CopilotHarness: Stop with a question pending ends the Turn, and the sessio
 });
 
 test("CopilotHarness: the menu lists the project's Skills and Local commands, and /compact runs as an ordinary Turn", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   mkdirSync(join(dir, ".claude", "skills", "hello"), { recursive: true });
   writeFileSync(
@@ -378,7 +384,7 @@ test("CopilotHarness: the menu lists the project's Skills and Local commands, an
 });
 
 test("CopilotHarness: /model and /effort are the connector's own, and /model switches through its picker", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const asked: HarnessQuestion[] = [];
   const session = await loginHarness().open({
@@ -445,7 +451,7 @@ function drain(it: AsyncIterator<HarnessEvent>, into: HarnessEvent[]): Promise<v
 }
 
 test("CopilotHarness: a detached shell is a Background task anchored to its tool call, and finishing wakes the agent into a Harness-started Turn", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
@@ -484,7 +490,7 @@ test("CopilotHarness: a detached shell is a Background task anchored to its tool
 });
 
 test("CopilotHarness: Kill ends a detached shell while the Turn keeps running, and wakes nothing", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const marker = join(dir, "killed-finished.txt");
   const session = await openOn(loginHarness(), dir);
@@ -519,7 +525,7 @@ test("CopilotHarness: Kill ends a detached shell while the Turn keeps running, a
 });
 
 test("CopilotHarness: closing ends a detached shell that would outlive the runtime, without reporting it settled", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const dir = workDir();
   const marker = join(dir, "outlived.txt");
   const session = await openOn(loginHarness(), dir);
@@ -547,13 +553,24 @@ class WatchedClient extends CopilotClient {
   }
 }
 
+class WatchedClientV2 extends V2.CopilotClient {
+  session: V2.CopilotSession | undefined;
+
+  override async createSession(options: V2.CreateSessionOptions): Promise<V2.CopilotSession> {
+    this.session = await super.createSession(options);
+    return this.session;
+  }
+}
+
 function watchedHarness(): { harness: CopilotHarness; startedServers: () => Promise<string[]> } {
-  let client: WatchedClient | undefined;
+  let client: WatchedClient | WatchedClientV2 | undefined;
   const harness = new CopilotHarness({
-    startRuntime: async (env) => {
-      client = new WatchedClient({ connection: RuntimeConnection.forStdio({ path: resolveCliPath(PROVIDER.cliPath, env) }), env });
-      await client.start();
-      return runtimeOn(client);
+    startRuntime: (env) => {
+      const path = resolveCliPath(PROVIDER.cliPath, env);
+      return onEitherSdk(
+        () => startV1((client = new WatchedClient({ connection: RuntimeConnection.forStdio({ path }), env }))),
+        () => startV2((client = new WatchedClientV2({ mode: "coding-agent", runtime: V2.RuntimeConnection.forSpawnedStdio({ path, env }) }))),
+      );
     },
     model: PROVIDER.model,
     projectDir: process.cwd(),
@@ -569,7 +586,7 @@ function watchedHarness(): { harness: CopilotHarness; startedServers: () => Prom
 const GITHUB_SERVER = "github-mcp-server";
 
 test("CopilotHarness: a declared Harness setup completes a Turn on the stored login, without Copilot's built-in GitHub server", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const { harness, startedServers } = watchedHarness();
   await answersFromDeclaredSetup(t, harness);
   const started = await startedServers();
@@ -578,7 +595,7 @@ test("CopilotHarness: a declared Harness setup completes a Turn on the stored lo
 });
 
 test("CopilotHarness: the built-in GitHub server, which a declared setup keeps out, does start without one", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const { harness, startedServers } = watchedHarness();
   const session = await openOn(harness, workDir());
   t.after(() => session.close());
@@ -590,7 +607,7 @@ test("CopilotHarness: the built-in GitHub server, which a declared setup keeps o
 });
 
 test("CopilotHarness: a declared Harness setup that keeps built-in MCP servers has Copilot's GitHub one, beside the declared one", async (t) => {
-  if (!(await signedIn())) return t.skip(SKIP);
+  if (!(await signedIn())) return skip(t, SKIP);
   const { harness, startedServers } = watchedHarness();
   await answersFromDeclaredSetup(t, harness, { builtInMcpServers: true });
   assert.deepEqual((await startedServers()).sort(), [GITHUB_SERVER, DECLARED_SERVER]);

@@ -1,4 +1,4 @@
-import type { PermissionHandler, SessionEvent, Tool, ToolResultObject } from "@github/copilot-sdk";
+import type { Tool, ToolResultObject } from "@github/copilot-sdk";
 
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -70,6 +70,8 @@ import {
   type CopilotTask,
   type CopilotUserInputRequest,
   type CopilotUserInputResponse,
+  type PermissionHandler,
+  type SessionEvent,
 } from "./runtime";
 import { copilotSetupProblems, type CopilotSetupPlace, declaredAgents, type ExactSession, layOutCopilotSetup, runtimeEnv } from "./setup";
 
