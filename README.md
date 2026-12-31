@@ -4,7 +4,7 @@ Drive a headless coding agent from your phone. The connector runs locally
 next to a real project directory, picks up Commands from the relay, hands them
 to an agent SDK, and streams the output back to your phone. The agent is either
 Claude, through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript),
-GitHub Copilot, through the [Copilot SDK](https://github.com/github/copilot-sdk),
+GitHub Copilot, through the [Copilot SDK](https://github.com/microsoft/copilot-sdk),
 or the [Pi coding agent](https://github.com/earendil-works/pi), through its SDK.
 
 ## Prerequisites

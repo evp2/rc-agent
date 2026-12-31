@@ -7,20 +7,27 @@ import {
   CopilotClient,
   RuntimeConnection,
   type CommandDefinition,
-  type CurrentModel,
+  type CurrentModel as CurrentModelV1,
   type ContextTier,
   type CopilotSession,
   type ModelInfo,
-  type PermissionHandler,
-  type SessionEvent,
+  type SessionEvent as SessionEventV1,
   type SystemMessageConfig,
   type Tool,
 } from "@github/copilot-sdk";
+import type * as V2 from "@microsoft/copilot-sdk";
 
 import type { CopilotProviderConfig } from "../../provider";
 import type { UnavailableServer } from "../types";
 import { killProcessGroupOf } from "./processGroup";
 import { type ExactSession, type FoundAgent, projectAgents, strayInstructionSources } from "./setup";
+
+/** v2 speaks protocol 4 and v1 protocol 3, so which one a session comes from depends on the Copilot CLI. */
+type SdkClient = CopilotClient | V2.CopilotClient;
+type SdkSession = CopilotSession | V2.CopilotSession;
+export type SessionEvent = SessionEventV1 | V2.SessionEvent;
+export type CurrentModel = CurrentModelV1 | V2.CurrentModel;
+export type PermissionHandler = (request: object, invocation: object) => { kind: "approve-once" } | { kind: "no-result" };
 
 /** One background task as Copilot lists it. Foreground shells are listed too. */
 export interface CopilotTask {
@@ -201,17 +208,39 @@ export async function startCopilotRuntime(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CopilotRuntime> {
   const choice = chooseRuntime(provider, env);
-  const client =
-    choice.kind === "bundled"
-      ? new CopilotClient({ gitHubToken: choice.token, useLoggedInUser: false, env })
-      : new CopilotClient({ connection: RuntimeConnection.forStdio({ path: choice.path }), env });
-  await client.start();
-  return runtimeOn(client);
+  if (choice.kind === "bundled") {
+    return startV1(new CopilotClient({ gitHubToken: choice.token, useLoggedInUser: false, env }));
+  }
+  const { path } = choice;
+  return onEitherSdk(
+    () => startV1(new CopilotClient({ connection: RuntimeConnection.forStdio({ path }), env })),
+    (sdk) => startV2(new sdk.CopilotClient({ mode: "coding-agent", runtime: sdk.RuntimeConnection.forSpawnedStdio({ path, env }) })),
+  );
 }
 
-/** Drives a client that has already started. */
-export function runtimeOn(client: CopilotClient): CopilotRuntime {
-  return new SdkCopilotRuntime(client);
+/** Runs `v1`, and `v2` in its place when the Copilot CLI turns out to speak a newer protocol than v1 does. */
+export async function onEitherSdk<T>(v1: () => Promise<T>, v2: (sdk: typeof V2) => Promise<T>): Promise<T> {
+  try {
+    return await v1();
+  } catch (e) {
+    if (!needsNewerSdk(e)) throw e;
+    return v2(await import("@microsoft/copilot-sdk"));
+  }
+}
+
+function needsNewerSdk(e: unknown): boolean {
+  const mismatch = /^SDK protocol version mismatch: SDK supports versions \d+-(\d+), but server reports version (\d+)\./.exec((e as Error).message);
+  return mismatch !== null && Number(mismatch[2]) > Number(mismatch[1]);
+}
+
+export async function startV1(client: CopilotClient): Promise<CopilotRuntime> {
+  await client.start();
+  return new CopilotRuntimeV1(client);
+}
+
+export async function startV2(client: V2.CopilotClient): Promise<CopilotRuntime> {
+  await client.start();
+  return new CopilotRuntimeV2(client);
 }
 
 /**
@@ -232,8 +261,11 @@ export function resolveCliPath(cliPath: string | undefined, env: NodeJS.ProcessE
   );
 }
 
-class SdkCopilotRuntime implements CopilotRuntime {
-  constructor(private readonly client: CopilotClient) {}
+abstract class SdkCopilotRuntime<Client extends SdkClient> implements CopilotRuntime {
+  constructor(protected readonly client: Client) {}
+
+  protected abstract create(config: OpenConfig): Promise<OpenedSession>;
+  protected abstract resume(id: string, config: OpenConfig): Promise<OpenedSession>;
 
   async authStatus() {
     return this.client.getAuthStatus();
@@ -241,12 +273,12 @@ class SdkCopilotRuntime implements CopilotRuntime {
 
   async createSession(options: CopilotSessionOptions): Promise<CopilotSessionHandle> {
     const withSettings = { ...options, ...(await this.modelSettings(options.model)) };
-    return this.openWithClear((config) => this.client.createSession(config), withSettings);
+    return this.openWithClear((config) => this.create(config), withSettings);
   }
 
   async resumeSession(id: string, options: CopilotSessionOptions): Promise<CopilotSessionHandle> {
     const withSettings = { ...options, ...(await this.modelSettings(options.model)) };
-    return this.openWithClear((config) => this.client.resumeSession(id, config), withSettings);
+    return this.openWithClear((config) => this.resume(id, config), withSettings);
   }
 
   /**
@@ -255,23 +287,23 @@ class SdkCopilotRuntime implements CopilotRuntime {
    * the session it clears is there.
    */
   private async openWithClear(
-    open: (config: ReturnType<typeof sdkSessionConfig> & { commands: CommandDefinition[] }) => Promise<CopilotSession>,
+    open: (config: OpenConfig) => Promise<OpenedSession>,
     options: CopilotSessionOptions,
   ): Promise<CopilotSessionHandle> {
-    let session: CopilotSession | undefined;
+    let opened: OpenedSession | undefined;
     const clear: CommandDefinition = {
       name: "clear",
       description: "Clear conversation history",
-      handler: () => clearConversation(session!),
+      handler: () => opened!.clear(),
     };
     const { exact } = options;
-    session = await open({
+    opened = await open({
       ...sdkSessionConfig(options),
       ...(exact ? await this.withoutDiscovery(exact, options.workingDirectory) : {}),
       commands: [clear],
     });
-    if (exact) await dropStrayInstructions(session);
-    return new SdkCopilotSession(session);
+    if (exact) await dropStrayInstructions(opened);
+    return new SdkCopilotSession(opened);
   }
 
   private async withoutDiscovery(exact: ExactSession, projectDir: string) {
@@ -330,6 +362,96 @@ class SdkCopilotRuntime implements CopilotRuntime {
   }
 }
 
+type SdkSessionConfig = ReturnType<typeof sdkSessionConfig>;
+type ExactSessionConfig = ReturnType<typeof exactSessionConfig> & { disabledMcpServers: string[] };
+export type OpenConfig = SdkSessionConfig & Partial<ExactSessionConfig> & { commands: CommandDefinition[] };
+
+/** An SDK session, with the calls the two SDKs take in different forms. */
+interface OpenedSession {
+  session: SdkSession;
+  on(handler: (event: SessionEvent) => void): () => void;
+  send(prompt: string): Promise<unknown>;
+  clear(): Promise<void>;
+  disableInstructions(sources: string[]): Promise<unknown>;
+  disableBuiltInSkills(): Promise<unknown>;
+}
+
+class CopilotRuntimeV1 extends SdkCopilotRuntime<CopilotClient> {
+  protected async create(config: OpenConfig) {
+    return openedV1(await this.client.createSession(config));
+  }
+
+  protected async resume(id: string, config: OpenConfig) {
+    return openedV1(await this.client.resumeSession(id, config));
+  }
+}
+
+function openedV1(session: CopilotSession): OpenedSession {
+  return {
+    session,
+    on: (handler) => session.on(handler),
+    send: (prompt) => session.send({ prompt }),
+    clear: () => clearConversation(session),
+    disableInstructions: (disabledInstructionSources) => session.rpc.options.update({ disabledInstructionSources }),
+    disableBuiltInSkills: () => session.rpc.options.update({ includedBuiltinSkills: [] }),
+  };
+}
+
+class CopilotRuntimeV2 extends SdkCopilotRuntime<V2.CopilotClient> {
+  protected async create(config: OpenConfig) {
+    return openedV2(await this.client.createSession(v2SessionOptions(config)));
+  }
+
+  protected async resume(id: string, config: OpenConfig) {
+    return openedV2(await this.client.resumeSession(id, v2SessionOptions(config)));
+  }
+}
+
+function openedV2(session: V2.CopilotSession): OpenedSession {
+  return {
+    session,
+    on: (handler) => session.on(handler),
+    send: (prompt) => session.send({ prompt }),
+    clear: () => clearConversation(session),
+    disableInstructions: (disabledSources) => session.rpc.options.update({ instructions: { disabledSources } }),
+    disableBuiltInSkills: () => session.rpc.options.update({ skills: { includedBuiltinSkills: [] } }),
+  };
+}
+
+/** The same session configuration in the groups v2 takes it in. */
+export function v2SessionOptions(config: OpenConfig) {
+  const {
+    onPermissionRequest,
+    askUserVariant,
+    onUserInputRequest,
+    onElicitationRequest,
+    commands,
+    tools,
+    reasoningEffort,
+    contextTier,
+    enableFileHooks,
+    enableSkills,
+    skillDirectories,
+    memory,
+    customAgents,
+    mcpServers,
+    disabledMcpServers,
+    ...root
+  } = config;
+  return {
+    ...root,
+    permissions: { onRequest: onPermissionRequest },
+    interaction: { askUserVariant, onUserInputRequest, onElicitationRequest, commands },
+    ...(tools ? { tools: { definitions: tools } } : {}),
+    inference: { ...(reasoningEffort ? { reasoningEffort } : {}), ...(contextTier ? { contextTier } : {}) },
+    ...(enableFileHooks === undefined ? {} : { hooks: { enableRepositoryHooks: enableFileHooks } }),
+    ...(enableSkills === undefined ? {} : { skills: { enabled: enableSkills, directories: skillDirectories } }),
+    ...(memory ? { state: { memory } } : {}),
+    ...(customAgents ? { agents: { definitions: customAgents } } : {}),
+    ...(mcpServers ? { mcp: { servers: mcpServers, disabledServers: disabledMcpServers } } : {}),
+  } satisfies V2.SessionOptionsBase;
+}
+
 type ReasoningEffort = NonNullable<ModelInfo["supportedReasoningEfforts"]>[number];
 
 const SERVER_POLL_MS = 100;
@@ -344,11 +466,11 @@ const CONTEXT_TIERS: readonly unknown[] = ["default", "long_context"];
  */
 export function resolveModelSettings(
   saved: { effortLevel?: unknown; contextTier?: unknown },
-  model: Pick<ModelInfo, "supportedReasoningEfforts"> | undefined,
+  model: { supportedReasoningEfforts?: string[] } | undefined,
 ): Pick<CopilotSessionOptions, "reasoningEffort" | "contextTier"> {
   const effort = model?.supportedReasoningEfforts?.find((level) => level === saved.effortLevel);
   return {
-    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(effort ? { reasoningEffort: effort as ReasoningEffort } : {}),
     ...(CONTEXT_TIERS.includes(saved.contextTier) ? { contextTier: saved.contextTier as ContextTier } : {}),
   };
 }
@@ -399,19 +521,19 @@ export function serversToDisable(found: string[], { mcpServers, builtInMcpServer
 }
 
 /** Copilot ignores the same list in a session's configuration, and forgets this one on a resume. */
-async function dropStrayInstructions(session: CopilotSession): Promise<void> {
-  const { sources } = await session.rpc.instructions.getSources();
-  await session.rpc.options.update({ disabledInstructionSources: strayInstructionSources(sources) });
+async function dropStrayInstructions(opened: OpenedSession): Promise<void> {
+  const { sources } = await opened.session.rpc.instructions.getSources();
+  await opened.disableInstructions(strayInstructionSources(sources));
 }
 
 /** The slice of an SDK session that clearing its Conversation needs. */
-type Rewindable = {
+type Rewindable<Model extends CurrentModel> = {
   getEvents(): Promise<{ id: string; type: string }[]>;
   rpc: {
     history: { rewind(params: { eventId: string; mode: "conversation" }): Promise<RewindResult> };
     model: {
-      getCurrent(): Promise<CurrentModel>;
-      switchTo(params: { modelId: string } & Omit<CurrentModel, "modelId">): Promise<unknown>;
+      getCurrent(): Promise<Model>;
+      switchTo(params: { modelId: string } & Omit<CurrentModel, "modelId" | "autoTier"> & Pick<Model, "autoTier">): Promise<unknown>;
     };
   };
 };
@@ -431,7 +553,7 @@ type RewindResult = { outcome: string; eventsRemoved?: number; error?: string };
  * that was moved onto another model shouldn't silently drop back to the one
  * it started with.
  */
-export async function clearConversation(session: Rewindable): Promise<void> {
+export async function clearConversation<Model extends CurrentModel>(session: Rewindable<Model>): Promise<void> {
   const first = (await session.getEvents()).find((e) => e.type === "user.message");
   if (!first) return;
   const before = await session.rpc.model.getCurrent();
@@ -442,7 +564,7 @@ export async function clearConversation(session: Rewindable): Promise<void> {
   await restoreModel(session, before);
 }
 
-async function restoreModel(session: Rewindable, model: CurrentModel): Promise<void> {
+async function restoreModel<Model extends CurrentModel>(session: Rewindable<Model>, model: Model): Promise<void> {
   const { modelId, reasoningEffort, contextTier, autoTier } = model;
   if (!modelId) return;
   const now = await session.rpc.model.getCurrent();
@@ -466,27 +588,30 @@ async function restoreModel(session: Rewindable, model: CurrentModel): Promise<v
 }
 
 class SdkCopilotSession implements CopilotSessionHandle {
-  constructor(private readonly session: CopilotSession) {}
+  private readonly session: SdkSession;
+
+  constructor(private readonly opened: OpenedSession) {
+    this.session = opened.session;
+  }
 
   get sessionId(): string {
     return this.session.sessionId;
   }
 
   on(handler: (event: SessionEvent) => void): () => void {
-    return this.session.on(handler);
+    return this.opened.on(handler);
   }
 
   onDisconnected(handler: () => void): void {
     // Internal to the SDK, and the only signal that the runtime process has
-    // gone: a dead runtime otherwise just stops sending events. The SDK is
-    // pinned exactly and the contract test covers this adapter, so a bump
-    // that drops it is caught there.
+    // gone: a dead runtime otherwise just stops sending events. Both SDKs
+    // have it, and are pinned exactly.
     const internal = this.session as unknown as { _setOnDisconnected?: (cb: () => void) => void };
     internal._setOnDisconnected?.(handler);
   }
 
   async send(prompt: string): Promise<void> {
-    await this.session.send({ prompt });
+    await this.opened.send(prompt);
   }
 
   async abort(): Promise<void> {
@@ -511,7 +636,7 @@ class SdkCopilotSession implements CopilotSessionHandle {
 
   async finishSetup(names: string[], builtInSkills: boolean): Promise<UnavailableServer[]> {
     // Not in the session's configuration, because Copilot answers this only once every server has connected or failed.
-    if (!builtInSkills) await this.session.rpc.options.update({ includedBuiltinSkills: [] });
+    if (!builtInSkills) await this.opened.disableBuiltInSkills();
     const declared = async () => {
       const { servers } = await this.session.rpc.mcp.list();
       return names.map((name) => servers.find((s) => s.name === name) ?? { name, status: "not started", error: undefined });

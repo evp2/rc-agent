@@ -37,6 +37,7 @@ await esbuild.build({
     "@earendil-works/pi-ai",
     "@earendil-works/pi-coding-agent",
     "@github/copilot-sdk",
+    "@microsoft/copilot-sdk",
     "@modelcontextprotocol/sdk",
     "@smithy/core",
     "qrcode-terminal",
