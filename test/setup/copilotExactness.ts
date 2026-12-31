@@ -126,6 +126,9 @@ export const copilotExactness: ExactnessRig = {
     ),
   harness: (world) => {
     if (!existsSync(join(world.projectDir, ".git"))) execFileSync("git", ["init", "-q", world.projectDir]);
+    // Copilot loads more from a folder the developer has trusted.
+    const config = join(world.homeDir, ".copilot", "config.json");
+    if (!existsSync(config)) putFile(config, { trustedFolders: [world.projectDir] });
     const fresh = () =>
       new CopilotHarness({ startRuntime: (env) => startRuntime(world, env), model: MODEL, projectDir: world.projectDir, env: machineEnv(world) });
     const harness = fresh();
