@@ -10,3 +10,5 @@ config.json
 examples/
 docs/*
 !docs/harness-contract.md
+!docs/harness-setup.md
+!docs/verify-install.md
