@@ -21,7 +21,7 @@ speak protocol 3 and `@microsoft/copilot-sdk` (v2) those that speak protocol 4,
 which start at CLI 1.0.113. The connector tries v1 first and moves to v2 when
 the CLI turns out to be newer. The tests choose the same way, so the CLI on the
 PATH decides which SDK they cover: after bumping either SDK, run them on a CLI
-from each side. The "Copilot contract" workflow does that. It is started by hand,
+from each side. The "Copilot SDK contract" workflow does that. It is started by hand,
 because each run spends Copilot quota, and signs in with the
 `COPILOT_CONTRACT_TOKEN` secret.
 
@@ -39,10 +39,9 @@ node --import tsx --test --test-name-pattern="declared" test/contract/*.contract
 ```
 
 It runs one Turn per Harness on the login that `claude login`, `copilot login` or
-`pi` stored. An API key or token in the environment doesn't count, apart from
-`COPILOT_CONTRACT_TOKEN`, and a Harness with no login skips and says why. On
-Copilot it also checks that the built-in GitHub server stays out, and that it
-does start without a declaration.
+`pi` stored. An API key or token in the environment doesn't count, and a Harness
+with no stored login skips and says why. On Copilot it also checks that the
+built-in GitHub server stays out, and that it does start without a declaration.
 
 Run `npm run test:setup` after a bump too. It checks what a declared Harness
 setup gives each Harness on the real SDK runtime, with a local fake model, so it

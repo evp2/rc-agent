@@ -26,14 +26,11 @@ import { answersFromDeclaredSetup, DECLARED_SERVER } from "./declaredSetup";
 
 const PROVIDER: CopilotProviderConfig = { type: "copilot", model: "auto" };
 
-/**
- * What the installed CLI sees: `copilot login`, or the token meant for these tests. That goes in as
- * `GH_TOKEN`, because `COPILOT_GITHUB_TOKEN` would have the connector run the bundled runtime instead.
- */
-const CLI_ENV = { ...process.env, COPILOT_GITHUB_TOKEN: undefined, GH_TOKEN: process.env.COPILOT_CONTRACT_TOKEN || undefined, GITHUB_TOKEN: undefined };
+/** The environment the installed-CLI path sees: no token, so only `copilot login` can authenticate it. */
+const LOGIN_ONLY_ENV = { ...process.env, COPILOT_GITHUB_TOKEN: undefined, GH_TOKEN: undefined, GITHUB_TOKEN: undefined };
 
 function loginHarness(): CopilotHarness {
-  return new CopilotHarness({ startRuntime: () => startCopilotRuntime(PROVIDER, CLI_ENV), model: PROVIDER.model, projectDir: process.cwd(), env: process.env });
+  return new CopilotHarness({ startRuntime: () => startCopilotRuntime(PROVIDER, LOGIN_ONLY_ENV), model: PROVIDER.model, projectDir: process.cwd(), env: process.env });
 }
 
 let signedInCheck: Promise<boolean> | undefined;
@@ -42,7 +39,7 @@ let signedInCheck: Promise<boolean> | undefined;
 function signedIn(): Promise<boolean> {
   signedInCheck ??= (async () => {
     try {
-      const runtime = await startCopilotRuntime(PROVIDER, CLI_ENV);
+      const runtime = await startCopilotRuntime(PROVIDER, LOGIN_ONLY_ENV);
       try {
         return (await runtime.authStatus()).isAuthenticated;
       } finally {
@@ -546,7 +543,7 @@ test("CopilotHarness: closing ends a detached shell that would outlive the runti
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** The installed CLI on its login, keeping hold of the SDK session, which alone lists the MCP servers. */
+/** The installed CLI on its stored login, keeping hold of the SDK session, which alone lists the MCP servers. */
 class WatchedClient extends CopilotClient {
   session: CopilotSession | undefined;
 
@@ -577,7 +574,7 @@ function watchedHarness(): { harness: CopilotHarness; startedServers: () => Prom
     },
     model: PROVIDER.model,
     projectDir: process.cwd(),
-    env: CLI_ENV,
+    env: LOGIN_ONLY_ENV,
   });
   const startedServers = async () => {
     const { servers } = await client!.session!.rpc.mcp.list();

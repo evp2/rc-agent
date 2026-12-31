@@ -1,4 +1,4 @@
-name: Copilot contract
+name: Copilot SDK contract
 
 # No schedule, because every run spends one person's Copilot quota.
 on:
@@ -38,11 +38,18 @@ jobs:
       - run: npm install -g @github/copilot@${{ matrix.cli }}
       - name: Setup tests on the CLI
         run: COPILOT_SETUP_CLI="$(which copilot)" node --import tsx --test test/setup/copilot.setup.ts
+      # Signed in through a token variable instead, the CLI can list no models.
+      - name: Sign in to Copilot
+        if: ${{ inputs.contract }}
+        run: |
+          mkdir -p ~/.copilot
+          echo '{"storeTokenPlaintext": true}' > ~/.copilot/settings.json
+          printf %s "$TOKEN" | copilot login --with-token
+        env:
+          TOKEN: ${{ secrets.COPILOT_CONTRACT_TOKEN }}
       - name: Contract tests on the CLI
         if: ${{ inputs.contract }}
         run: node --import tsx --test --test-skip-pattern="bundled runtime" test/contract/copilot.contract.ts
-        env:
-          COPILOT_CONTRACT_TOKEN: ${{ secrets.COPILOT_CONTRACT_TOKEN }}
       - name: Contract test on the bundled runtime
         if: ${{ !cancelled() && inputs.contract && matrix.sdk == 'v1' }}
         run: node --import tsx --test --test-name-pattern="bundled runtime" test/contract/copilot.contract.ts
