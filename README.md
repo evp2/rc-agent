@@ -7,6 +7,13 @@ Claude, through the [Claude Agent SDK](https://github.com/anthropics/claude-agen
 GitHub Copilot, through the [Copilot SDK](https://github.com/microsoft/copilot-sdk),
 or the [Pi coding agent](https://github.com/earendil-works/pi), through its SDK.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.gif">
+    <img src="assets/demo-light.gif" width="496" alt="Demo: a phone scans the QR code in a laptop's terminal to pair, then drives a coding agent. The agent writes and runs an end-to-end test, pushes, starts a code review in the background, and is steered mid-edit to a different task.">
+  </picture>
+</p>
+
 ## Prerequisites
 
 **1. Node.js 22.19+**
