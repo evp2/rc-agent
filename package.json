@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Local CLI that drives a headless Claude Agent SDK session and relays it to a phone through the claude-remote-control relay.",
+  "description": "Local CLI that drives a headless Claude Agent SDK session and relays it to a phone through the rc-agent relay.",
   "bin": {
     "rc-agent": "dist/index.js"
   },
@@ -16,6 +16,7 @@
     "start": "tsx src/cli/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
+    "test:setup": "node --import tsx --test test/setup/*.setup.ts",
     "test:contract": "node --import tsx --test test/contract/*.contract.ts",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
@@ -25,12 +26,13 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-coding-agent": "1.4.0",
     "@github/copilot-sdk": "1.0.14",
+    "@modelcontextprotocol/sdk": "^1.31.0",
     "@smithy/core": "3.36.2",
     "qrcode-terminal": "^0.12.0",
+    "yaml": "2.9.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
     "@types/node": "^22.0.0",
     "@types/qrcode-terminal": "^0.12.2",
     "esbuild": "^0.25.0",

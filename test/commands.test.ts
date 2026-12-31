@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { publishSkills } from "../src/session/commands.ts";
-import { makeTurnHarness } from "./doubles.ts";
+import { makeTurnRig } from "./doubles.ts";
 
 const grillMe = { name: "grill-me", description: "Interview me", argumentHint: "" };
 const compact = { name: "compact", description: "Compact the conversation", argumentHint: "" };
 
 test("publishSkills sends the skills and local commands", async () => {
-  const { ctx, relay } = await makeTurnHarness();
+  const { ctx, relay } = await makeTurnRig();
 
   await publishSkills(ctx, [grillMe], [compact]);
 
@@ -21,7 +21,7 @@ test("publishSkills sends the skills and local commands", async () => {
 });
 
 test("publishSkills skips the PUT when neither skills nor local commands have changed", async () => {
-  const { ctx, relay } = await makeTurnHarness();
+  const { ctx, relay } = await makeTurnRig();
 
   await publishSkills(ctx, [grillMe], [compact]);
   await publishSkills(ctx, [grillMe], [compact]);
@@ -30,7 +30,7 @@ test("publishSkills skips the PUT when neither skills nor local commands have ch
 });
 
 test("publishSkills re-publishes when local commands change even though skills didn't", async () => {
-  const { ctx, relay } = await makeTurnHarness();
+  const { ctx, relay } = await makeTurnRig();
 
   await publishSkills(ctx, [grillMe], []);
   await publishSkills(ctx, [grillMe], [compact]);

@@ -5,21 +5,23 @@ import {
   type InactivityCompactConfig,
   type ResolvedConnectorConfig,
 } from "../config";
-import { createEngine } from "../engine/create";
-import { fakeEnginePersona } from "../engine/fakePersonas";
-import type { Engine, EngineKind } from "../engine/types";
+import { createHarness } from "../harness/create";
+import { fakeHarnessPersona } from "../harness/fakePersonas";
+import type { Harness, HarnessKind, HarnessSetup } from "../harness/types";
+import { buildHarnessSetup, HarnessSetupError, refuseUnsupported } from "../harnessSetup";
 import { RelayClient, SessionEndedError } from "../relay/client";
-import { isReusableState, readState, writeState, type ConnectorState } from "../state";
+import type { StartReport } from "../startReport";
+import { generatedSetupDir, isReusableState, readState, repositoryCacheDir, writeState, type ConnectorState } from "../state";
 import { archiveFile } from "./archivedFiles";
 import { persist } from "./commands";
 import type { SessionContext } from "./context";
 import { listSiblings, sendDispatch } from "./dispatch";
-import { createBannerDeduper } from "./engineEvents";
+import { createBannerDeduper } from "./harnessEvents";
 import { flushEvents } from "./events";
 import { showImage } from "./images";
 import { InFlight } from "./inFlight";
 import { memoryOptions } from "./memory";
-import { pumpEngineEvents } from "./pump";
+import { pumpHarnessEvents } from "./pump";
 import { runTurn } from "./turn";
 import { answerQuestion, watchForKills, watchForSteers } from "./watchers";
 
@@ -54,7 +56,7 @@ export function isAutoCompactDue(
  * uses so it inherits the ordinary cursor/at-most-once/Steer handling every
  * other Command gets, rather than running as a special case here. Called once
  * per poll-loop tick, when the loop is never mid-`runTurn`; the one thing
- * that can still be busy then is a Turn the Engine started on its own, which
+ * that can still be busy then is a Turn the Harness started on its own, which
  * a `/compact` would otherwise Steer.
  *
  * `lastAutoCompactAt` is persisted only on a confirmed submission, never
@@ -63,7 +65,7 @@ export function isAutoCompactDue(
  */
 export async function maybeSubmitAutoCompact(ctx: SessionContext): Promise<void> {
   const cfg = ctx.config.inactivityCompact;
-  if (!cfg || ctx.engineTurn || !isAutoCompactDue(ctx.state, cfg)) return;
+  if (!cfg || ctx.harnessTurn || !isAutoCompactDue(ctx.state, cfg)) return;
   try {
     await ctx.client.postCommand("/compact");
     persist(ctx, { lastAutoCompactAt: new Date().toISOString() });
@@ -103,14 +105,56 @@ export function reportTasksInterruptedByRestart(
 }
 
 /**
- * The Engine this connector drives. `CRC_FAKE_ENGINE` is set only by the e2e
- * harness, naming a scripted persona (see engine/fakePersonas.ts) to play
+ * The Harness this connector drives. `CRC_FAKE_HARNESS` is set only by the e2e
+ * rig, naming a scripted persona (see harness/fakePersonas.ts) to play
  * instead of a real, model-backed agent. Unset in every real deployment.
  */
-function selectEngine(config: ConnectorConfig): Engine {
-  const persona = process.env.CRC_FAKE_ENGINE;
-  if (persona) return fakeEnginePersona(persona, config.projectDir);
-  return createEngine(config);
+function selectHarness(config: ConnectorConfig): Harness {
+  const persona = process.env.CRC_FAKE_HARNESS;
+  if (persona) return fakeHarnessPersona(persona, config.projectDir);
+  return createHarness(config);
+}
+
+type Report = (report: StartReport) => void | Promise<void>;
+
+async function declaredSetup(config: ResolvedConnectorConfig, harness: Harness, report: Report): Promise<HarnessSetup | undefined> {
+  if (!config.harnessSetupIn) return undefined;
+  try {
+    await report({ type: "building" });
+    const built = await buildHarnessSetup({
+      path: config.harnessSetupIn,
+      harness: harness.kind,
+      generatedDir: generatedSetupDir(config.projectDir, harness.kind),
+      cacheDir: repositoryCacheDir(),
+      onFetch: (repository, sha) => void report({ type: "progress", text: `Fetching ${repository} at ${sha.slice(0, 12)}...` }),
+    });
+    await report({ type: "built" });
+    if ("problems" in built) throw new HarnessSetupError(built.problems);
+    await refuseUnsupported(harness, built.setup);
+    return built.setup;
+  } catch (e) {
+    return failBuild(config, harness, report, e as Error);
+  }
+}
+
+async function failBuild(config: ResolvedConnectorConfig, harness: Harness, report: Report, failure: Error): Promise<never> {
+  await report({ type: "build_failed", message: failure.message });
+  await postToPreviousSession(config, harness.kind, failure.message);
+  throw failure;
+}
+
+/** Leaves the state file and the relay's Commands alone, so the next good start resumes as if this one never ran. */
+async function postToPreviousSession(config: ResolvedConnectorConfig, harness: HarnessKind, failure: string): Promise<void> {
+  const previous = readState(config.projectDir, harness);
+  if (!isReusableState(previous, config, harness)) return;
+  try {
+    const client = await RelayClient.resume(config.relayBaseUrl, previous.sessionId, previous.secret);
+    const text = `The connector couldn't start. This session carries on once the problem is fixed and the connector is started again.\n\n${failure}`;
+    await client.postEvents([{ type: "error", text, is_error: true }]);
+  } catch (e) {
+    if (e instanceof SessionEndedError) return;
+    console.error("Failed to post the build failure to the session:", (e as Error).message);
+  }
 }
 
 export interface RunHandle {
@@ -129,20 +173,20 @@ export interface RunHandle {
  * in the state file over minting a new one, so an ordinary restart costs the
  * phone no re-pairing.
  *
- * State belonging to a different project directory or Engine is ignored rather
+ * State belonging to a different project directory or Harness is ignored rather
  * than trusted, while state saved under a different relay address is resumed
  * at the current one -- see {@link isReusableState}.
  */
-async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKind): Promise<{
+async function acquireSession(config: ResolvedConnectorConfig, harness: HarnessKind): Promise<{
   client: RelayClient;
   phoneUrl: string;
   staticUrl: string | undefined;
   controlUrl: string | undefined;
   resumed: ConnectorState | undefined;
 }> {
-  const previous = readState(config.projectDir, engine);
+  const previous = readState(config.projectDir, harness);
 
-  if (isReusableState(previous, config, engine)) {
+  if (isReusableState(previous, config, harness)) {
     try {
       const client = await RelayClient.resume(
         config.relayBaseUrl,
@@ -182,7 +226,7 @@ async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKin
     {
       permissionMode: PERMISSION_MODE,
       ...relayProvider(config),
-      engine: config.engine,
+      harness: config.harness,
       projectDir: config.projectDir,
     },
   );
@@ -197,12 +241,16 @@ async function acquireSession(config: ResolvedConnectorConfig, engine: EngineKin
  */
 export async function runConnector(
   config: ResolvedConnectorConfig,
-  engine: Engine = selectEngine(config),
+  harness: Harness = selectHarness(config),
+  report: Report = () => undefined,
 ): Promise<RunHandle> {
-  // Before a relay session exists: an Engine that can never run should fail
-  // here, with its own message, rather than after a phone has paired.
-  await engine.verify();
-  const { client, phoneUrl, staticUrl, controlUrl, resumed } = await acquireSession(config, engine.kind);
+  // Before a relay session exists, so that a failure never strands a paired phone.
+  const setup = await declaredSetup(config, harness, report);
+  await harness.verify(setup).catch((e) => {
+    if (e instanceof HarnessSetupError) return failBuild(config, harness, report, e);
+    throw e;
+  });
+  const { client, phoneUrl, staticUrl, controlUrl, resumed } = await acquireSession(config, harness.kind);
   const conversationId = resumed?.conversationId;
 
   // Declared before the context so the ledger's dependencies can close over
@@ -222,25 +270,27 @@ export async function runConnector(
     { cursor: resumed?.commandCursor },
   );
 
-  // One Engine session for the connector's whole life. Throws here, at
+  // One Harness session for the connector's whole life. Throws here, at
   // startup, for an auth or licence problem -- never for a Conversation that
-  // can no longer be resumed, which the Engine reports as lost instead.
-  const engineSession = await engine.open({
+  // can no longer be resumed, which the Harness reports as lost instead.
+  const harnessSession = await harness.open({
     projectDir: config.projectDir,
+    ...(setup ? { setup } : {}),
     resume: conversationId,
     onQuestion: (question, signal) => answerQuestion(ctx, question, signal),
     onShowImage: (image, signal) => showImage(ctx, image, signal),
     onArchiveFile: (file, signal) => archiveFile(ctx, file, signal),
     onListSiblings: () => listSiblings(ctx),
     onSendDispatch: (dispatch) => sendDispatch(ctx, dispatch),
-    ...(engine.capabilities.memory ? memoryOptions(config.projectDir) : {}),
+    ...(harness.capabilities.memory ? memoryOptions(config.projectDir) : {}),
   });
 
   ctx = {
     client,
     config,
-    engine,
-    engineSession,
+    harness,
+    harnessSession,
+    setup,
     writeState,
     inFlight,
     // One for the whole process: it remembers the session banner across
@@ -257,7 +307,7 @@ export async function runConnector(
       controlUrl,
       commandCursor: resumed?.commandCursor,
       conversationId,
-      engine: engine.kind,
+      harness: harness.kind,
       inFlight: undefined,
       // Auto-compact's `lastRealTurnCompletedAt`/`lastAutoCompactAt` are
       // omitted on purpose, not forgotten: a restart resets the idle clock so
@@ -278,14 +328,14 @@ export async function runConnector(
     questionPending: false,
     withdrawnQuestions: [],
     currentTurn: undefined,
-    engineTurn: undefined,
+    harnessTurn: undefined,
     contextWarningActive: false,
     flushChain: Promise.resolve(),
   };
 
   persist(ctx, {});
 
-  const pumping = pumpEngineEvents(ctx);
+  const pumping = pumpHarnessEvents(ctx);
 
   // Explains, and corrects the relay for, whatever a previous process died
   // holding.
@@ -325,9 +375,9 @@ export async function runConnector(
     stopWatchingKills();
     stopWatchingSteers();
     // Closing ends the pump, whose last events still make the final flush.
-    await ctx.engineSession
+    await ctx.harnessSession
       .close()
-      .catch((e) => console.error("Failed to close the Engine session:", (e as Error).message));
+      .catch((e) => console.error("Failed to close the Harness session:", (e as Error).message));
     await pumping;
     if (!ctx.sessionEnded) await flushEvents(ctx).catch(() => undefined);
     resolveDone();

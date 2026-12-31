@@ -5,24 +5,24 @@ import { test } from "node:test";
 import { type Context, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
-import type { EngineAnswer, EngineEvent } from "../src/engine/types.ts";
-import { piEngineOn } from "./piDoubles.ts";
+import type { HarnessAnswer, HarnessEvent } from "../src/harness/types.ts";
+import { piHarnessOn } from "./piDoubles.ts";
 
-test("PiEngine: the codemode tool is offered from the first prompt and still after /clear", async () => {
+test("PiHarness: the codemode tool is offered from the first prompt and still after /clear", async () => {
   const offered: string[][] = [];
   const step = (context: Context) => {
     const added = (context.messages[0] as unknown as { toolsAdded?: { name: string }[] }).toolsAdded ?? [];
     offered.push([...(context.tools ?? []), ...added].map((t) => t.name));
     return fauxAssistantMessage("ok");
   };
-  const pi = piEngineOn([step, step, step]);
-  const session = await pi.engine.open({
+  const pi = piHarnessOn([step, step, step]);
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
   for (const text of ["hello", "/clear", "hello again"]) session.send(text);
   let ended = 0;
-  const events: EngineEvent[] = [];
+  const events: HarnessEvent[] = [];
   for await (const event of session.events) {
     events.push(event);
     if (event.type === "turn_ended" && ++ended === 3) break;
@@ -35,7 +35,7 @@ test("PiEngine: the codemode tool is offered from the first prompt and still aft
   assert.deepEqual(offered[1], offered[0]);
 });
 
-test("PiEngine: the dispatch tools are added to the session's tools, which are otherwise unchanged", async () => {
+test("PiHarness: the dispatch tools are added to the session's tools, which are otherwise unchanged", async () => {
   async function toolsOffered(extra: object): Promise<string[]> {
     let offered: string[] = [];
     const step = (context: Context) => {
@@ -43,10 +43,10 @@ test("PiEngine: the dispatch tools are added to the session's tools, which are o
       offered = [...(context.tools ?? []), ...added].map((t) => t.name);
       return fauxAssistantMessage("ok");
     };
-    const pi = piEngineOn([step]);
-    const session = await pi.engine.open({
+    const pi = piHarnessOn([step]);
+    const session = await pi.harness.open({
       projectDir: pi.projectDir,
-      onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+      onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
       ...extra,
     });
     session.send("hello");
@@ -72,11 +72,11 @@ test("PiEngine: the dispatch tools are added to the session's tools, which are o
   );
 });
 
-test("PiEngine: the codemode tool survives /clear in a Conversation recorded before it was offered", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("hi")]);
-  const first = await pi.engine.open({
+test("PiHarness: the codemode tool survives /clear in a Conversation recorded before it was offered", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("hi")]);
+  const first = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
   first.send("hello");
   let id: string | undefined;
@@ -113,9 +113,9 @@ test("PiEngine: the codemode tool survives /clear in a Conversation recorded bef
       return fauxAssistantMessage("ok");
     },
   ]);
-  const resumed = await pi.engine.open({
+  const resumed = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     resume: id!,
   });
   for (const text of ["/clear", "hello again"]) resumed.send(text);

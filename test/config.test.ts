@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 
-import { engineKindFor, loadConfig } from "../src/config.ts";
-import { createEngine } from "../src/engine/create.ts";
+import { harnessKindFor, loadConfig } from "../src/config.ts";
+import { createHarness } from "../src/harness/create.ts";
 
 function writeConfig(body: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), "crc-config-"));
@@ -87,19 +87,19 @@ test("a non-numeric contextWarningThresholdPercent is rejected", () => {
   );
 });
 
-test("an anthropic provider means the Claude Engine", () => {
-  assert.equal(engineKindFor(loadConfig(writeConfig(base))), "claude");
+test("an anthropic provider means the Claude Harness", () => {
+  assert.equal(harnessKindFor(loadConfig(writeConfig(base))), "claude");
 });
 
-test("a bedrock provider means the Claude Engine", () => {
+test("a bedrock provider means the Claude Harness", () => {
   const config = loadConfig(writeConfig({ ...base, provider: { type: "bedrock", region: "us-east-1" } }));
-  assert.equal(engineKindFor(config), "claude");
+  assert.equal(harnessKindFor(config), "claude");
 });
 
 test("a copilot provider defaults its model to auto and its CLI to the one on the PATH, and runs on Copilot", () => {
   const config = loadConfig(writeConfig({ ...base, provider: { type: "copilot" } }));
   assert.deepEqual(config.provider, { type: "copilot", model: "auto", cliPath: undefined });
-  assert.equal(engineKindFor(config), "copilot");
+  assert.equal(harnessKindFor(config), "copilot");
 });
 
 test("a copilot provider keeps a configured model and CLI path", () => {
@@ -109,73 +109,77 @@ test("a copilot provider keeps a configured model and CLI path", () => {
   assert.deepEqual(config.provider, { type: "copilot", model: "gpt-5.6-luna", cliPath: "/opt/copilot/bin/copilot" });
 });
 
-test("a config without an engine leaves it absent", () => {
-  assert.equal(loadConfig(writeConfig(base)).engine, undefined);
+test("a config without a harness leaves it absent", () => {
+  assert.equal(loadConfig(writeConfig(base)).harness, undefined);
 });
 
-test("an explicit engine is kept and decides the Engine", () => {
-  const claude = loadConfig(writeConfig({ ...base, engine: "claude", provider: { type: "bedrock" } }));
-  assert.equal(claude.engine, "claude");
-  assert.equal(engineKindFor(claude), "claude");
+test("an explicit harness is kept and decides the Harness", () => {
+  const claude = loadConfig(writeConfig({ ...base, harness: "claude", provider: { type: "bedrock" } }));
+  assert.equal(claude.harness, "claude");
+  assert.equal(harnessKindFor(claude), "claude");
 
-  const copilot = loadConfig(writeConfig({ ...base, engine: "copilot", provider: { type: "copilot" } }));
-  assert.equal(copilot.engine, "copilot");
-  assert.equal(engineKindFor(copilot), "copilot");
+  const copilot = loadConfig(writeConfig({ ...base, harness: "copilot", provider: { type: "copilot" } }));
+  assert.equal(copilot.harness, "copilot");
+  assert.equal(harnessKindFor(copilot), "copilot");
 });
 
-test("an unknown engine is rejected, naming the ones allowed", () => {
+test("an unknown harness is rejected, naming the ones allowed", () => {
   assert.throws(
-    () => loadConfig(writeConfig({ ...base, engine: "made_up" })),
-    { message: "'engine' must be one of: claude, copilot, pi (got \"made_up\")" },
+    () => loadConfig(writeConfig({ ...base, harness: "made_up" })),
+    { message: "'harness' must be one of: claude, copilot, pi (got \"made_up\")" },
   );
 });
 
-test("an engine that cannot run on the configured provider is rejected", () => {
+test("a harness that cannot run on the configured provider is rejected", () => {
   assert.throws(
-    () => loadConfig(writeConfig({ ...base, engine: "copilot", provider: { type: "anthropic" } })),
-    { message: "'engine' is \"copilot\", which cannot run on provider.type 'anthropic'; use provider.type 'copilot'" },
+    () => loadConfig(writeConfig({ ...base, harness: "copilot", provider: { type: "anthropic" } })),
+    { message: "'harness' is \"copilot\", which cannot run on provider.type 'anthropic'; use provider.type 'copilot'" },
   );
   assert.throws(
-    () => loadConfig(writeConfig({ ...base, engine: "claude", provider: { type: "copilot" } })),
-    { message: "'engine' is \"claude\", which cannot run on provider.type 'copilot'; use provider.type 'anthropic' or 'bedrock'" },
+    () => loadConfig(writeConfig({ ...base, harness: "claude", provider: { type: "copilot" } })),
+    { message: "'harness' is \"claude\", which cannot run on provider.type 'copilot'; use provider.type 'anthropic' or 'bedrock'" },
   );
 });
 
-test("the Engine factory builds the adapter the explicit engine names", () => {
-  const config = loadConfig(writeConfig({ ...base, engine: "copilot", provider: { type: "copilot" } }));
-  assert.equal(createEngine(config).kind, "copilot");
+test("the Harness factory builds the adapter the explicit harness names", () => {
+  const config = loadConfig(writeConfig({ ...base, harness: "copilot", provider: { type: "copilot" } }));
+  assert.equal(createHarness(config).kind, "copilot");
 });
 
-test("a pi engine runs on any of the three providers, and without a model leaves the choice to Pi", () => {
+test("a pi harness runs on any of the three providers, and without a model leaves the choice to Pi", () => {
   for (const type of ["anthropic", "bedrock", "copilot"]) {
-    const config = loadConfig(writeConfig({ ...base, engine: "pi", provider: { type } }));
+    const config = loadConfig(writeConfig({ ...base, harness: "pi", provider: { type } }));
     assert.deepEqual(config.provider, { type });
-    assert.equal(engineKindFor(config), "pi");
-    assert.equal(createEngine(config).kind, "pi");
+    assert.equal(harnessKindFor(config), "pi");
+    assert.equal(createHarness(config).kind, "pi");
   }
 });
 
-test("a pi engine keeps a configured model and thinking level", () => {
+test("a pi harness keeps a configured model and thinking level", () => {
   const config = loadConfig(
     writeConfig({
       ...base,
-      engine: "pi",
+      harness: "pi",
       provider: { type: "copilot", model: "claude-sonnet-4.5", thinkingLevel: "high" },
     }),
   );
   assert.deepEqual(config.provider, { type: "copilot", model: "claude-sonnet-4.5", thinkingLevel: "high" });
 });
 
-test("a pi engine rejects a thinking level Pi doesn't have, naming the ones it does", () => {
+test("a pi harness rejects a thinking level Pi doesn't have, naming the ones it does", () => {
   assert.throws(
-    () => loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "anthropic", thinkingLevel: "extreme" } })),
+    () => loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "anthropic", thinkingLevel: "extreme" } })),
     { message: "'provider.thinkingLevel' must be one of: off, minimal, low, medium, high, xhigh, max (got \"extreme\")" },
   );
 });
 
-test("the Engine factory falls back to the provider when no engine is configured", () => {
-  assert.equal(createEngine(loadConfig(writeConfig(base))).kind, "claude");
-  assert.equal(createEngine(loadConfig(writeConfig({ ...base, provider: { type: "copilot" } }))).kind, "copilot");
+test("the Harness factory falls back to the provider when no harness is configured", () => {
+  assert.equal(createHarness(loadConfig(writeConfig(base))).kind, "claude");
+  assert.equal(createHarness(loadConfig(writeConfig({ ...base, provider: { type: "copilot" } }))).kind, "copilot");
+});
+
+test("a config that still uses an old key stops startup, naming the new one", () => {
+  assert.throws(() => loadConfig(writeConfig({ ...base, engine: "pi" })), { message: "'engine' has been renamed to 'harness': update the config file" });
 });
 
 test("a missing connectorCredential is rejected with how to obtain one", () => {
@@ -228,12 +232,12 @@ test("a plain-http relayLookupUrl for a non-local host is rejected", () => {
   );
 });
 
-test("a pi engine keeps subagent profiles: a default and named ones", () => {
+test("a pi harness keeps subagent profiles: a default and named ones", () => {
   const subagents = {
     default: { model: "anthropic/claude-haiku-5-5", thinkingLevel: "low" },
     profiles: { review: { model: "anthropic/claude-opus-5-5", thinkingLevel: "high", description: "Careful code review" } },
   };
-  const config = loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "anthropic", subagents } }));
+  const config = loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "anthropic", subagents } }));
   assert.deepEqual(config.provider, { type: "anthropic", subagents });
 });
 
@@ -241,7 +245,7 @@ test("subagent profiles reject a misspelt key, naming it and where it was", () =
   assert.throws(
     () =>
       loadConfig(
-        writeConfig({ ...base, engine: "pi", provider: { type: "anthropic", subagents: { profiles: { fast: { modle: "x" } } } } }),
+        writeConfig({ ...base, harness: "pi", provider: { type: "anthropic", subagents: { profiles: { fast: { modle: "x" } } } } }),
       ),
     { message: "'provider.subagents.profiles.fast' has unknown key: modle" },
   );
@@ -253,7 +257,7 @@ test("a subagent profile rejects a thinking level Pi doesn't have, naming the pr
       loadConfig(
         writeConfig({
           ...base,
-          engine: "pi",
+          harness: "pi",
           provider: { type: "anthropic", subagents: { default: { thinkingLevel: "extreme" } } },
         }),
       ),
@@ -264,10 +268,10 @@ test("a subagent profile rejects a thinking level Pi doesn't have, naming the pr
   );
 });
 
-test("subagent profiles are rejected on an engine that isn't pi", () => {
+test("subagent profiles are rejected on a harness that isn't pi", () => {
   assert.throws(
     () => loadConfig(writeConfig({ ...base, provider: { type: "anthropic", subagents: { default: { model: "x" } } } })),
-    { message: "'provider.subagents' is only supported by the pi engine" },
+    { message: "'provider.subagents' is only supported by the pi harness" },
   );
 });
 
@@ -275,13 +279,13 @@ test("a subagent profile can't be named default, since that name is the profile 
   assert.throws(
     () =>
       loadConfig(
-        writeConfig({ ...base, engine: "pi", provider: { type: "anthropic", subagents: { profiles: { default: {} } } } }),
+        writeConfig({ ...base, harness: "pi", provider: { type: "anthropic", subagents: { profiles: { default: {} } } } }),
       ),
     { message: "'provider.subagents.profiles' can't have a profile named 'default'; set 'provider.subagents.default' instead" },
   );
 });
 
-test("the Claude Engine keeps a configured Claude executable, on either of its providers", () => {
+test("the Claude Harness keeps a configured Claude executable, on either of its providers", () => {
   for (const type of ["anthropic", "bedrock"]) {
     const config = loadConfig(writeConfig({ ...base, provider: { type, claudeExecutable: "/opt/claude/bin/claude" } }));
     assert.equal((config.provider as { claudeExecutable?: string }).claudeExecutable, "/opt/claude/bin/claude");
@@ -292,13 +296,13 @@ test("a Claude executable is absent unless configured", () => {
   assert.equal("claudeExecutable" in loadConfig(writeConfig(base)).provider, false);
 });
 
-test("a Claude executable is rejected on an engine that isn't claude, naming where it is allowed", () => {
+test("a Claude executable is rejected on a harness that isn't claude, naming where it is allowed", () => {
   for (const config of [
-    { ...base, engine: "pi", provider: { type: "anthropic", claudeExecutable: "/opt/claude" } },
+    { ...base, harness: "pi", provider: { type: "anthropic", claudeExecutable: "/opt/claude" } },
     { ...base, provider: { type: "copilot", claudeExecutable: "/opt/claude" } },
   ]) {
     assert.throws(() => loadConfig(writeConfig(config)), {
-      message: "'provider.claudeExecutable' is only supported by the claude engine",
+      message: "'provider.claudeExecutable' is only supported by the claude harness",
     });
   }
 });
@@ -313,24 +317,24 @@ test("an empty or non-string Claude executable is rejected, naming the field", (
   }
 });
 
-const GUARDRAIL_PLACEMENT = "'provider.guardrail' is only supported by the pi engine with provider.type 'bedrock'";
+const GUARDRAIL_PLACEMENT = "'provider.guardrail' is only supported by the pi harness with provider.type 'bedrock'";
 
-test("a pi engine on bedrock keeps a guardrail, with a DRAFT or numbered version", () => {
+test("a pi harness on bedrock keeps a guardrail, with a DRAFT or numbered version", () => {
   for (const version of ["DRAFT", "3"]) {
     const guardrail = { identifier: "gr-abc123", version };
-    const config = loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", guardrail } }));
+    const config = loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", guardrail } }));
     assert.deepEqual(config.provider, { type: "bedrock", guardrail });
   }
 });
 
-test("a guardrail is rejected anywhere but the pi engine on bedrock, saying where it is allowed", () => {
+test("a guardrail is rejected anywhere but the pi harness on bedrock, saying where it is allowed", () => {
   const guardrail = { identifier: "gr-abc123", version: "1" };
   const elsewhere = [
     { provider: { type: "bedrock", guardrail } },
-    { engine: "claude", provider: { type: "anthropic", guardrail } },
-    { engine: "copilot", provider: { type: "copilot", guardrail } },
-    { engine: "pi", provider: { type: "anthropic", guardrail } },
-    { engine: "pi", provider: { type: "copilot", guardrail } },
+    { harness: "claude", provider: { type: "anthropic", guardrail } },
+    { harness: "copilot", provider: { type: "copilot", guardrail } },
+    { harness: "pi", provider: { type: "anthropic", guardrail } },
+    { harness: "pi", provider: { type: "copilot", guardrail } },
   ];
   for (const config of elsewhere) {
     assert.throws(() => loadConfig(writeConfig({ ...base, ...config })), { message: GUARDRAIL_PLACEMENT });
@@ -347,38 +351,38 @@ test("a guardrail with an empty or missing identifier or version is rejected, na
   ];
   for (const [guardrail, field] of cases) {
     assert.throws(
-      () => loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", guardrail } })),
+      () => loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", guardrail } })),
       { message: `'provider.guardrail.${field}' is required and must be a non-empty string` },
     );
   }
 });
 
-test("a pi engine on bedrock keeps an AWS credential refresh command as its argument list", () => {
+test("a pi harness on bedrock keeps an AWS credential refresh command as its argument list", () => {
   const awsAuthRefresh = ["aws", "sso", "login", "--profile", "dev"];
-  const config = loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", awsAuthRefresh } }));
+  const config = loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", awsAuthRefresh } }));
   assert.deepEqual(config.provider, { type: "bedrock", awsAuthRefresh });
 });
 
 test("an AWS credential refresh command is rejected on pi with a provider other than bedrock", () => {
   for (const type of ["anthropic", "copilot"]) {
     assert.throws(
-      () => loadConfig(writeConfig({ ...base, engine: "pi", provider: { type, awsAuthRefresh: ["aws", "sso", "login"] } })),
-      { message: "'provider.awsAuthRefresh' is only supported by the pi engine with provider.type 'bedrock'" },
+      () => loadConfig(writeConfig({ ...base, harness: "pi", provider: { type, awsAuthRefresh: ["aws", "sso", "login"] } })),
+      { message: "'provider.awsAuthRefresh' is only supported by the pi harness with provider.type 'bedrock'" },
     );
   }
 });
 
-test("an AWS credential refresh command is rejected on an engine that isn't pi", () => {
+test("an AWS credential refresh command is rejected on a harness that isn't pi", () => {
   assert.throws(
     () => loadConfig(writeConfig({ ...base, provider: { type: "bedrock", awsAuthRefresh: ["aws", "sso", "login"] } })),
-    { message: "'provider.awsAuthRefresh' is only supported by the pi engine with provider.type 'bedrock'" },
+    { message: "'provider.awsAuthRefresh' is only supported by the pi harness with provider.type 'bedrock'" },
   );
 });
 
 test("an AWS credential refresh command that is empty or not a list of strings is rejected, naming the field", () => {
   for (const awsAuthRefresh of [[], "aws sso login", [42]]) {
     assert.throws(
-      () => loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", awsAuthRefresh } })),
+      () => loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", awsAuthRefresh } })),
       {
         message:
           "'provider.awsAuthRefresh' must be a non-empty list of strings: the command and its arguments, run without a shell",
@@ -389,7 +393,7 @@ test("an AWS credential refresh command that is empty or not a list of strings i
 
 test("a guardrail that isn't an object, or has a misspelt key, is rejected", () => {
   const pi = (guardrail: unknown) => () =>
-    loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", guardrail } }));
+    loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", guardrail } }));
   assert.throws(pi("gr-abc123"), { message: "'provider.guardrail' must be an object" });
   assert.throws(pi({ identifier: "gr-abc123", version: "1", verison: "2" }), {
     message: "'provider.guardrail' has unknown key: verison",
@@ -398,7 +402,17 @@ test("a guardrail that isn't an object, or has a misspelt key, is rejected", () 
 
 test("an AWS credential refresh command with an empty element is rejected, naming the element", () => {
   assert.throws(
-    () => loadConfig(writeConfig({ ...base, engine: "pi", provider: { type: "bedrock", awsAuthRefresh: ["aws", ""] } })),
+    () => loadConfig(writeConfig({ ...base, harness: "pi", provider: { type: "bedrock", awsAuthRefresh: ["aws", ""] } })),
     { message: "'provider.awsAuthRefresh[1]' must be a non-empty string" },
   );
+});
+
+test("harnessSetupIn is absent by default, and otherwise is the config file that declares a harnessSetup", () => {
+  assert.equal("harnessSetupIn" in loadConfig(writeConfig(base)), false);
+  const path = writeConfig({ ...base, harnessSetup: {} });
+  assert.equal(loadConfig(path).harnessSetupIn, path);
+  assert.equal(loadConfig(relative(process.cwd(), path)).harnessSetupIn, path);
+  for (const harnessSetup of ["setup.json", [], null, true]) {
+    assert.throws(() => loadConfig(writeConfig({ ...base, harnessSetup })), /'harnessSetup' must be an object/);
+  }
 });

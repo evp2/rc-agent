@@ -1,7 +1,7 @@
 import { DEFAULT_CONTEXT_WARNING_THRESHOLD_PERCENT } from "../config";
 import { SessionEndedError, type CommandRecord, type EventInput } from "../relay/client";
 import { persist } from "./commands";
-import { engineText } from "./dispatch";
+import { harnessText } from "./dispatch";
 import { attributionKey, measureContribution, readPosition, type Position } from "./contribution";
 import type { CurrentTurn, SessionContext, TurnCause, TurnEndedEvent } from "./context";
 import type { TurnClaims } from "./inFlight";
@@ -125,7 +125,7 @@ class CommandChain implements CurrentTurn {
     private readonly claims: TurnClaims,
     readonly abortController: AbortController,
     private readonly repo: string | undefined,
-    /** How the chain's first Turn starts: its Command's own, or a Steer into a Turn the Engine started on its own. */
+    /** How the chain's first Turn starts: its Command's own, or a Steer into a Turn the Harness started on its own. */
     private readonly firstCause: "command" | "steer",
   ) {
     this.sawRealActivity = command.source !== "auto";
@@ -182,7 +182,7 @@ class CommandChain implements CurrentTurn {
   }
 
   onOtherTurnStarted(): void {
-    // A chain Steered into the Engine's own Turn is, before it starts,
+    // A chain Steered into the Harness's own Turn is, before it starts,
     // waiting on a Steer just like one between two of its own Turns.
     if (!this.running && (this.started || this.firstCause === "steer")) this.finish();
   }
@@ -193,23 +193,23 @@ class CommandChain implements CurrentTurn {
 
   /**
    * True once a Stop has discarded the Steer this chain began with, into a
-   * Turn the Engine started on its own, before that Steer's Turn began.
+   * Turn the Harness started on its own, before that Steer's Turn began.
    */
   get steerDiscarded(): boolean {
     return this.firstCause === "steer" && !this.started && this.abortController.signal.aborted;
   }
 
   private readonly onAbort = (): void => {
-    this.ctx.engineSession.stop();
+    this.ctx.harnessSession.stop();
     // Waiting between a Turn and the Steer's own: the Stop discards that
     // Steer (duringTurn drops it), so there is nothing left to wait for. A
-    // Turn still running, or not yet started, is left to the Engine, which
+    // Turn still running, or not yet started, is left to the Harness, which
     // reports it ended as stopped.
     if (this.started && !this.running && !this.finished) {
       this.ctx.eventBuffer.push({ type: "status", text: "turn stopped" });
       this.finish();
     }
-    // Waiting on a Steer into the Engine's own Turn: the Stop discards it the
+    // Waiting on a Steer into the Harness's own Turn: the Stop discards it the
     // same way, and that Turn reports its own stop.
     if (this.steerDiscarded) this.finish();
   };
@@ -224,11 +224,11 @@ class CommandChain implements CurrentTurn {
 
 /**
  * Runs a Command's Turn to completion -- which, once a Steer lands, is really
- * a chain of Turns: the Engine ends the one the Steer cut short and starts the
+ * a chain of Turns: the Harness ends the one the Steer cut short and starts the
  * Steer's own, and this keeps going, promoting whichever Command that Turn
  * belongs to, until a Turn ends having taken no further Steer.
  *
- * Returns once that last Turn has ended, not once the Engine's Background
+ * Returns once that last Turn has ended, not once the Harness's Background
  * work has drained: a Background task can run for as long as it likes (a dev
  * server may never stop) and must not hold the next Command hostage.
  *
@@ -265,15 +265,15 @@ export async function runTurn(ctx: SessionContext, command: CommandRecord): Prom
         );
         return;
       }
-      // A Command arriving while the Engine works on its own Steers that
+      // A Command arriving while the Harness works on its own Steers that
       // Turn, just as it would Steer a Command's. No await between the Steer
       // and the chain taking over: the pump must find the chain in place
       // before the Steer's own Turn can start.
-      const firstCause = command.source !== "dispatch" && ctx.engineTurn?.steer(command.text) ? "steer" : "command";
+      const firstCause = command.source !== "dispatch" && ctx.harnessTurn?.steer(command.text) ? "steer" : "command";
       const chain = new CommandChain(ctx, command, claims, abortController, repo, firstCause);
       ctx.currentTurn = chain;
       if (firstCause === "command") {
-        deliverWithWithdrawnNote(ctx, engineText(command), (text) => ctx.engineSession.send(text));
+        deliverWithWithdrawnNote(ctx, harnessText(command), (text) => ctx.harnessSession.send(text));
       }
       await chain.done;
       // Discarded visibly, as a pending Steer always is under Stop: the

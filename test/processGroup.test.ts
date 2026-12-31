@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 
-import { killProcessGroupOf } from "../src/engine/copilot/processGroup.ts";
+import { killProcessGroupOf } from "../src/harness/copilot/processGroup.ts";
 
 function alive(pid: number): boolean {
   try {

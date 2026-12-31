@@ -7,15 +7,15 @@ import {
 } from "@earendil-works/pi-ai";
 
 import type {
-  EngineAnswer,
-  EngineEvent,
-  EngineQuestion,
-  EngineSession,
-} from "../src/engine/types.ts";
-import { FAUX_MODEL, FOREIGN_MODEL, piEngineOn } from "./piDoubles.ts";
+  HarnessAnswer,
+  HarnessEvent,
+  HarnessQuestion,
+  HarnessSession,
+} from "../src/harness/types.ts";
+import { FAUX_MODEL, FOREIGN_MODEL, piHarnessOn } from "./piDoubles.ts";
 
-type Pi = ReturnType<typeof piEngineOn>;
-type Ended = Extract<EngineEvent, { type: "turn_ended" }>;
+type Pi = ReturnType<typeof piHarnessOn>;
+type Ended = Extract<HarnessEvent, { type: "turn_ended" }>;
 
 const OTHER = "other-model";
 const models = {
@@ -37,11 +37,11 @@ function reasoningRecorder(): {
 
 function open(
   pi: Pi,
-  answer: (q: EngineQuestion) => string = () => "",
+  answer: (q: HarnessQuestion) => string = () => "",
   resume?: string,
 ) {
-  const asked: EngineQuestion[] = [];
-  const promise = pi.engine.open({
+  const asked: HarnessQuestion[] = [];
+  const promise = pi.harness.open({
     projectDir: pi.projectDir,
     ...(resume ? { resume } : {}),
     onQuestion: async (q) => {
@@ -49,17 +49,17 @@ function open(
       const picked = answer(q);
       return {
         answers: { [q.questions[0].question]: picked },
-      } satisfies EngineAnswer;
+      } satisfies HarnessAnswer;
     },
   });
   return { promise, asked };
 }
 
 async function readTurns(
-  session: EngineSession,
+  session: HarnessSession,
   count: number,
-): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -69,22 +69,22 @@ async function readTurns(
 }
 
 async function runCommands(
-  session: EngineSession,
+  session: HarnessSession,
   commands: string[],
-): Promise<EngineEvent[]> {
+): Promise<HarnessEvent[]> {
   for (const c of commands) session.send(c);
   return readTurns(session, commands.length);
 }
 
-function lastTurn(events: EngineEvent[]): EngineEvent[] {
+function lastTurn(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(events.findLastIndex((e) => e.type === "turn_started"));
 }
 
-const ended = (events: EngineEvent[]) =>
+const ended = (events: HarnessEvent[]) =>
   events.findLast((e) => e.type === "turn_ended") as Ended;
 
-test("PiEngine: /model with a model switches at once, re-announces it and says so", async () => {
-  const pi = piEngineOn([], models);
+test("PiHarness: /model with a model switches at once, re-announces it and says so", async () => {
+  const pi = piHarnessOn([], models);
   const { promise } = open(pi);
   const session = await promise;
   const events = await runCommands(session, [`/model ${OTHER}`]);
@@ -107,9 +107,9 @@ test("PiEngine: /model with a model switches at once, re-announces it and says s
   assert.equal(ended(events).outcome, "success");
 });
 
-test("PiEngine: /model with a model and an effort sets both", async () => {
+test("PiHarness: /model with a model and an effort sets both", async () => {
   const rec = reasoningRecorder();
-  const pi = piEngineOn(rec.steps, models);
+  const pi = piHarnessOn(rec.steps, models);
   const session = await open(pi).promise;
   const events = await runCommands(session, [`/model ${OTHER} low`, "hello"]);
   await session.close();
@@ -123,9 +123,9 @@ test("PiEngine: /model with a model and an effort sets both", async () => {
   assert.deepEqual(rec.seen, ["low"]);
 });
 
-test("PiEngine: /model with no argument asks for a model, then an effort", async () => {
+test("PiHarness: /model with no argument asks for a model, then an effort", async () => {
   const rec = reasoningRecorder();
-  const pi = piEngineOn(rec.steps, models);
+  const pi = piHarnessOn(rec.steps, models);
   const { promise, asked } = open(pi, (q) =>
     q.questions[0].header === "Model" ? OTHER : "high",
   );
@@ -143,8 +143,8 @@ test("PiEngine: /model with no argument asks for a model, then an effort", async
   assert.deepEqual(rec.seen, ["high"]);
 });
 
-test("PiEngine: /model offers and accepts only models on the session's provider", async () => {
-  const pi = piEngineOn([], { ...models, foreignProviders: ["openai"] });
+test("PiHarness: /model offers and accepts only models on the session's provider", async () => {
+  const pi = piHarnessOn([], { ...models, foreignProviders: ["openai"] });
   const { promise, asked } = open(pi, () => FOREIGN_MODEL);
   const session = await promise;
   const events = await runCommands(session, [
@@ -171,9 +171,9 @@ test("PiEngine: /model offers and accepts only models on the session's provider"
   );
 });
 
-test("PiEngine: /model refuses an unknown model and an effort the model lacks, switching nothing", async () => {
+test("PiHarness: /model refuses an unknown model and an effort the model lacks, switching nothing", async () => {
   const rec = reasoningRecorder();
-  const pi = piEngineOn(rec.steps, models);
+  const pi = piHarnessOn(rec.steps, models);
   const session = await open(pi).promise;
   const events = await runCommands(session, [
     "/model nonesuch",
@@ -190,9 +190,9 @@ test("PiEngine: /model refuses an unknown model and an effort the model lacks, s
   assert.ok(!events.some((e) => e.type === "announce" && e.model === OTHER));
 });
 
-test("PiEngine: /effort with a level sets it; with none asks among the current model's levels", async () => {
+test("PiHarness: /effort with a level sets it; with none asks among the current model's levels", async () => {
   const rec = reasoningRecorder();
-  const pi = piEngineOn(rec.steps, models);
+  const pi = piHarnessOn(rec.steps, models);
   const { promise, asked } = open(pi, () => "medium");
   const session = await promise;
   const events = await runCommands(session, [
@@ -213,8 +213,8 @@ test("PiEngine: /effort with a level sets it; with none asks among the current m
   assert.deepEqual(statuses, ["effort set to low", "effort set to medium"]);
 });
 
-test("PiEngine: /effort on a model with no effort levels is refused", async () => {
-  const pi = piEngineOn([], { model: { reasoning: false } });
+test("PiHarness: /effort on a model with no effort levels is refused", async () => {
+  const pi = piHarnessOn([], { model: { reasoning: false } });
   const session = await open(pi).promise;
   const events = await runCommands(session, ["/effort high"]);
   await session.close();
@@ -222,14 +222,14 @@ test("PiEngine: /effort on a model with no effort levels is refused", async () =
   assert.equal(ended(events).outcome, "error");
 });
 
-test("PiEngine: /model and /effort wait behind a running Turn and run as their own Turn", async () => {
+test("PiHarness: /model and /effort wait behind a running Turn and run as their own Turn", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   const slow: FauxResponseStep = async () => {
     await gate;
     return fauxAssistantMessage("late");
   };
-  const pi = piEngineOn([slow], models);
+  const pi = piHarnessOn([slow], models);
   const session = await open(pi).promise;
   session.send("work");
   session.send(`/model ${OTHER}`);
@@ -258,9 +258,9 @@ test("PiEngine: /model and /effort wait behind a running Turn and run as their o
   );
 });
 
-test("PiEngine: a switched model and effort survive a restart; the config applies only to a fresh Conversation", async () => {
+test("PiHarness: a switched model and effort survive a restart; the config applies only to a fresh Conversation", async () => {
   const rec = reasoningRecorder();
-  const pi = piEngineOn(rec.steps, {
+  const pi = piHarnessOn(rec.steps, {
     ...models,
     provider: {
       type: "anthropic",
@@ -275,7 +275,7 @@ test("PiEngine: a switched model and effort survive a restart; the config applie
     .id;
 
   const resumed = await open(pi, () => "", id).promise;
-  const events: EngineEvent[] = [];
+  const events: HarnessEvent[] = [];
   for await (const e of resumed.events) {
     events.push(e);
     if (e.type === "menu") break;
@@ -296,8 +296,8 @@ test("PiEngine: a switched model and effort survive a restart; the config applie
   assert.equal(rec.seen.at(-1), "minimal");
 });
 
-test("PiEngine: a resumed Conversation with no switch recorded takes the config's model and effort", async () => {
-  const first = piEngineOn([fauxAssistantMessage("hi")], {
+test("PiHarness: a resumed Conversation with no switch recorded takes the config's model and effort", async () => {
+  const first = piHarnessOn([fauxAssistantMessage("hi")], {
     ...models,
     provider: { type: "anthropic", model: FAUX_MODEL, thinkingLevel: "minimal" },
   });
@@ -307,7 +307,7 @@ test("PiEngine: a resumed Conversation with no switch recorded takes the config'
   const id = (started.find((e) => e.type === "conversation") as { id: string }).id;
 
   const rec = reasoningRecorder();
-  const second = piEngineOn(rec.steps, {
+  const second = piHarnessOn(rec.steps, {
     ...models,
     provider: { type: "anthropic", model: FAUX_MODEL, thinkingLevel: "high" },
     projectDir: first.projectDir,
@@ -318,10 +318,10 @@ test("PiEngine: a resumed Conversation with no switch recorded takes the config'
   assert.deepEqual(rec.seen, ["high"]);
 });
 
-test("PiEngine: the menu lists /model and /effort", async () => {
-  const pi = piEngineOn([], models);
+test("PiHarness: the menu lists /model and /effort", async () => {
+  const pi = piHarnessOn([], models);
   const session = await open(pi).promise;
-  let menu: Extract<EngineEvent, { type: "menu" }> | undefined;
+  let menu: Extract<HarnessEvent, { type: "menu" }> | undefined;
   for await (const e of session.events)
     if (e.type === "menu") {
       menu = e;

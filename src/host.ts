@@ -14,7 +14,7 @@ const HOST_FILE = join(STATE_DIR, "host.json");
 
 /**
  * The machine this connector runs on, as the relay groups sessions by it. The
- * id lives in the home-level state directory so every worktree, Engine and
+ * id lives in the home-level state directory so every worktree, Harness and
  * credential on the machine shares it, and a rename changes only `hostName`.
  */
 export function hostIdentity(): HostIdentity {

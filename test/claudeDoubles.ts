@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 
-import type { McpSdkServerConfigWithInstance, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
+import type { McpSdkServerConfigWithInstance, McpServerConfig, McpServerStatus, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { AsyncQueue } from "../src/asyncQueue.ts";
-import type { ClaudeEngineDeps } from "../src/engine/claude/adapter.ts";
+import type { ClaudeHarnessDeps } from "../src/harness/claude/adapter.ts";
 
 // Test doubles for the Claude adapter's own tests: scripted Claude SDK
-// messages and a scripted `query()`. Everything above the Engine seam is
-// tested against the fake Engine instead (see doubles.ts).
+// messages and a scripted `query()`. Everything above the Harness seam is
+// tested against the fake Harness instead (see doubles.ts).
 
 // --- SDK message constructors -------------------------------------------
 // Only the fields the connector actually reads. Cast at the edge rather than
@@ -141,10 +141,16 @@ export function scriptedQuery(
      * a Stop, a query scripted this way never ends.
      */
     staysOpenAfterDrain?: boolean;
+    /** What `mcpServerStatus()` answers, or throws once the CLI is gone. */
+    mcpStatus?: Pick<McpServerStatus, "name" | "status" | "error">[] | Error;
+    /** Stands in for the CLI connecting to the servers it is given; `mcpStatus` is read once it settles. */
+    onSetMcpServers?: (servers: Record<string, McpServerConfig>) => void | Promise<void>;
+    /** Holds every message back until the prompt yields one, as the real CLI does. */
+    waitsForPrompt?: boolean;
   } = {},
-): { query: ClaudeEngineDeps["query"]; streamed: string[] } {
+): { query: ClaudeHarnessDeps["query"]; streamed: string[] } {
   const streamed: string[] = [];
-  const query: ClaudeEngineDeps["query"] = ({ options }) => {
+  const query: ClaudeHarnessDeps["query"] = ({ prompt, options }) => {
     opts.onOptions?.(options ?? {});
     const pending = new AsyncQueue<SDKMessage>();
     for (const m of messages) pending.push(m);
@@ -155,6 +161,10 @@ export function scriptedQuery(
     const injected: SDKMessage[] = [];
     let delivered = 0;
     const iterator = (async function* () {
+      if (opts.waitsForPrompt && typeof prompt !== "string") {
+        const aborted = new Promise<void>((resolve) => options?.abortController?.signal.addEventListener("abort", () => resolve(), { once: true }));
+        await Promise.race([prompt[Symbol.asyncIterator]().next(), aborted]);
+      }
       const deliver = async function* (m: SDKMessage) {
         if (opts.throwAfter && delivered >= opts.throwAfter.count) throw opts.throwAfter.error;
         await opts.onYield?.(m);
@@ -184,6 +194,14 @@ export function scriptedQuery(
       throw: (e?: unknown) => iterator.throw(e),
       supportedCommands: async () => opts.commands ?? [],
       stopTask: async () => undefined,
+      setMcpServers: async (servers: Record<string, McpServerConfig>) => {
+        await opts.onSetMcpServers?.(servers);
+        return { added: Object.keys(servers), removed: [], errors: {} };
+      },
+      mcpServerStatus: async () => {
+        if (opts.mcpStatus instanceof Error) throw opts.mcpStatus;
+        return opts.mcpStatus ?? [];
+      },
       streamInput: async (stream: AsyncIterable<SDKUserMessage>) => {
         if (opts.streamInputThrows) throw opts.streamInputThrows;
         for await (const m of stream) {

@@ -7,9 +7,9 @@ import { afterEach, beforeEach, test } from "node:test";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 
-import { refreshAwsProfileFiles } from "../src/engine/pi/awsProfile.ts";
-import type { EngineAnswer, EngineEvent } from "../src/engine/types.ts";
-import { EXPIRED_TOKEN, failingWith, FAUX_MODEL, piEngineOn, scriptedCommand } from "./piDoubles.ts";
+import { refreshAwsProfileFiles } from "../src/harness/pi/awsProfile.ts";
+import type { HarnessAnswer, HarnessEvent } from "../src/harness/types.ts";
+import { EXPIRED_TOKEN, failingWith, FAUX_MODEL, piHarnessOn, scriptedCommand } from "./piDoubles.ts";
 
 let credentialsFile: string;
 
@@ -49,16 +49,16 @@ test("a Bedrock Turn rereads the AWS profile files", async () => {
   assert.equal(await resolvedKey(), "OLDKEY");
   writeKey("NEWKEY");
 
-  const pi = piEngineOn([fauxAssistantMessage("ok")], {
+  const pi = piHarnessOn([fauxAssistantMessage("ok")], {
     provider: { type: "bedrock", model: FAUX_MODEL },
     piProvider: "amazon-bedrock",
   });
-  const session = await pi.engine.open({
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
   session.send("hello");
-  for await (const event of session.events as AsyncIterable<EngineEvent>) {
+  for await (const event of session.events as AsyncIterable<HarnessEvent>) {
     if (event.type === "turn_ended") break;
   }
   await session.close();
@@ -72,7 +72,7 @@ test("a call resent after the refresh command runs uses the credentials it wrote
 
   let resentWith: string | undefined;
   const command = scriptedCommand([], () => writeKey("NEWKEY"));
-  const pi = piEngineOn(
+  const pi = piHarnessOn(
     [
       failingWith(EXPIRED_TOKEN),
       async () => {
@@ -86,12 +86,12 @@ test("a call resent after the refresh command runs uses the credentials it wrote
       runCommand: command.run,
     },
   );
-  const session = await pi.engine.open({
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
   session.send("hello");
-  for await (const event of session.events as AsyncIterable<EngineEvent>) {
+  for await (const event of session.events as AsyncIterable<HarnessEvent>) {
     if (event.type === "turn_ended") break;
   }
   await session.close();

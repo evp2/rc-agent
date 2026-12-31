@@ -1,9 +1,9 @@
-import { dispatchRefusalText } from "../engine/dispatchTools";
-import type { EngineDispatch, ListSiblingsOutcome, SendDispatchOutcome } from "../engine/types";
+import { dispatchRefusalText } from "../harness/dispatchTools";
+import type { HarnessDispatch, ListSiblingsOutcome, SendDispatchOutcome } from "../harness/types";
 import type { CommandRecord } from "../relay/client";
 import type { SessionContext } from "./context";
 
-/** The Engine's `list_siblings` call. Copies the four fields the Engine may see, so nothing else the relay adds can reach the model. */
+/** The Harness's `list_siblings` call. Copies the four fields the Harness may see, so nothing else the relay adds can reach the model. */
 export async function listSiblings(ctx: SessionContext): Promise<ListSiblingsOutcome> {
   try {
     const siblings = await ctx.client.listSiblings();
@@ -11,7 +11,7 @@ export async function listSiblings(ctx: SessionContext): Promise<ListSiblingsOut
       siblings: siblings.map((s) => ({
         sessionId: s.session_id,
         projectDir: s.project_dir,
-        engine: s.engine,
+        harness: s.harness,
         name: s.name,
       })),
     };
@@ -20,8 +20,8 @@ export async function listSiblings(ctx: SessionContext): Promise<ListSiblingsOut
   }
 }
 
-/** The Engine's `send_dispatch` call. A Turn a promoted Dispatch started says so to the relay, which refuses it. */
-export async function sendDispatch(ctx: SessionContext, dispatch: EngineDispatch): Promise<SendDispatchOutcome> {
+/** The Harness's `send_dispatch` call. A Turn a promoted Dispatch started says so to the relay, which refuses it. */
+export async function sendDispatch(ctx: SessionContext, dispatch: HarnessDispatch): Promise<SendDispatchOutcome> {
   const turnSource = ctx.currentTurn?.command.source === "dispatch" ? "dispatch" : undefined;
   try {
     const result = await ctx.client.sendDispatch(dispatch.to, dispatch.text, turnSource);
@@ -31,8 +31,8 @@ export async function sendDispatch(ctx: SessionContext, dispatch: EngineDispatch
   }
 }
 
-/** What the Engine is given for a Command: a promoted Dispatch is labelled with its sender; anything else is the human's own words. */
-export function engineText(command: CommandRecord): string {
+/** What the Harness is given for a Command: a promoted Dispatch is labelled with its sender; anything else is the human's own words. */
+export function harnessText(command: CommandRecord): string {
   if (command.source !== "dispatch") return command.text;
   const from = command.dispatched_from_session ?? "an unknown session";
   const dir = command.dispatched_from_project_dir ?? "an unknown directory";

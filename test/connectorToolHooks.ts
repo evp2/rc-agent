@@ -1,5 +1,5 @@
-import type { ConnectorToolResult } from "../src/engine/fakeEngine.ts";
-import type { Engine } from "../src/engine/types.ts";
+import type { ConnectorToolResult } from "../src/harness/fakeHarness.ts";
+import type { Harness } from "../src/harness/types.ts";
 import {
   ARCHIVE_FILE_CALL,
   FORGET_CALL,
@@ -7,42 +7,42 @@ import {
   REMEMBER_CALL,
   SEND_DISPATCH_CALL,
   SHOW_IMAGE_CALL,
-  type EngineGuaranteeHarness,
-} from "./engineGuaranteeSuite.ts";
+  type HarnessGuaranteeRig,
+} from "./harnessGuaranteeSuite.ts";
 
-type ToolCallingEngine = (
+type ToolCallingHarness = (
   name: string,
   toolUseId: string,
   args: Record<string, string>,
-) => { engine: Engine; toolResult(): ConnectorToolResult | undefined };
+) => { harness: Harness; toolResult(): ConnectorToolResult | undefined };
 
-export function connectorToolHooks(toolCallingEngine: ToolCallingEngine) {
+export function connectorToolHooks(toolCallingHarness: ToolCallingHarness) {
   return {
-    makeShowImageEngine: () => {
+    makeShowImageHarness: () => {
       const { toolUseId, ...args } = SHOW_IMAGE_CALL;
-      return toolCallingEngine("show_image", toolUseId, args);
+      return toolCallingHarness("show_image", toolUseId, args);
     },
-    makeArchiveFileEngine: () => {
+    makeArchiveFileHarness: () => {
       const { toolUseId, ...args } = ARCHIVE_FILE_CALL;
-      return toolCallingEngine("archive_file", toolUseId, args);
+      return toolCallingHarness("archive_file", toolUseId, args);
     },
-    makeListSiblingsEngine: () => toolCallingEngine("list_siblings", LIST_SIBLINGS_CALL.toolUseId, {}),
-    makeSendDispatchEngine: () => {
+    makeListSiblingsHarness: () => toolCallingHarness("list_siblings", LIST_SIBLINGS_CALL.toolUseId, {}),
+    makeSendDispatchHarness: () => {
       const { toolUseId, ...args } = SEND_DISPATCH_CALL;
-      return toolCallingEngine("send_dispatch", toolUseId, args);
+      return toolCallingHarness("send_dispatch", toolUseId, args);
     },
-  } satisfies Partial<EngineGuaranteeHarness>;
+  } satisfies Partial<HarnessGuaranteeRig>;
 }
 
-export function memoryToolHooks(toolCallingEngine: ToolCallingEngine) {
+export function memoryToolHooks(toolCallingHarness: ToolCallingHarness) {
   return {
-    makeRememberEngine: () => {
+    makeRememberHarness: () => {
       const { toolUseId, ...args } = REMEMBER_CALL;
-      return toolCallingEngine("remember", toolUseId, args);
+      return toolCallingHarness("remember", toolUseId, args);
     },
-    makeForgetEngine: () => {
+    makeForgetHarness: () => {
       const { toolUseId, ...args } = FORGET_CALL;
-      return toolCallingEngine("forget", toolUseId, args);
+      return toolCallingHarness("forget", toolUseId, args);
     },
-  } satisfies Partial<EngineGuaranteeHarness>;
+  } satisfies Partial<HarnessGuaranteeRig>;
 }

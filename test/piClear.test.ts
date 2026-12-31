@@ -3,21 +3,21 @@ import { test } from "node:test";
 
 import { type Context, fauxAssistantMessage } from "@earendil-works/pi-ai";
 
-import type { EngineAnswer, EngineEvent, EngineSession } from "../src/engine/types.ts";
-import { piEngineOn } from "./piDoubles.ts";
+import type { HarnessAnswer, HarnessEvent, HarnessSession } from "../src/harness/types.ts";
+import { piHarnessOn } from "./piDoubles.ts";
 
-type Pi = ReturnType<typeof piEngineOn>;
+type Pi = ReturnType<typeof piHarnessOn>;
 
 function openOptions(projectDir: string, resume?: string) {
   return {
     projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     ...(resume ? { resume } : {}),
   };
 }
 
-async function readTurns(session: EngineSession, count: number): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+async function readTurns(session: HarnessSession, count: number): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -26,8 +26,8 @@ async function readTurns(session: EngineSession, count: number): Promise<EngineE
   throw new Error(`event stream ended after ${JSON.stringify(events)}`);
 }
 
-async function runConnector(pi: Pi, resume: string | undefined, commands: string[]): Promise<EngineEvent[]> {
-  const session = await pi.engine.open(openOptions(pi.projectDir, resume));
+async function runConnector(pi: Pi, resume: string | undefined, commands: string[]): Promise<HarnessEvent[]> {
+  const session = await pi.harness.open(openOptions(pi.projectDir, resume));
   for (const command of commands) session.send(command);
   const events = commands.length ? await readTurns(session, commands.length) : [];
   await session.close();
@@ -35,12 +35,12 @@ async function runConnector(pi: Pi, resume: string | undefined, commands: string
   return events;
 }
 
-function lastTurn(events: EngineEvent[]): EngineEvent[] {
+function lastTurn(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(events.findLastIndex((e) => e.type === "turn_started"));
 }
 
-function conversationOf(events: EngineEvent[]): Extract<EngineEvent, { type: "conversation" }> | undefined {
-  return events.find((e) => e.type === "conversation") as Extract<EngineEvent, { type: "conversation" }> | undefined;
+function conversationOf(events: HarnessEvent[]): Extract<HarnessEvent, { type: "conversation" }> | undefined {
+  return events.find((e) => e.type === "conversation") as Extract<HarnessEvent, { type: "conversation" }> | undefined;
 }
 
 function recording(reply = "noted") {
@@ -58,10 +58,10 @@ function recording(reply = "noted") {
   return { steps: Array.from({ length: 10 }, () => step), seen };
 }
 
-test("PiEngine: /clear empties the Conversation in place, as a Turn of its own, keeping its id", async () => {
+test("PiHarness: /clear empties the Conversation in place, as a Turn of its own, keeping its id", async () => {
   const model = recording();
-  const pi = piEngineOn(model.steps);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn(model.steps);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("the codeword is ZEBRA");
   session.send("/clear");
   session.send("what's the codeword?");
@@ -76,15 +76,15 @@ test("PiEngine: /clear empties the Conversation in place, as a Turn of its own, 
     ["turn_started", "status", "turn_ended"],
   );
   assert.deepEqual(clearTurn[1], { type: "status", text: "conversation cleared" });
-  assert.equal((clearTurn[2] as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((clearTurn[2] as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
   assert.deepEqual(model.seen.at(-1)!.slice(0, -1), model.seen[0].slice(0, -1), "the model sees only what preceded the first message");
   assert.equal(model.seen.at(-1)!.at(-1), "what's the codeword?");
   assert.equal(events.filter((e) => e.type === "conversation").length, 1);
 });
 
-test("PiEngine: a Conversation /clear emptied is still empty after a connector restart", async () => {
+test("PiHarness: a Conversation /clear emptied is still empty after a connector restart", async () => {
   const model = recording();
-  const pi = piEngineOn(model.steps);
+  const pi = piHarnessOn(model.steps);
   const first = conversationOf(await runConnector(pi, undefined, ["the codeword is ZEBRA", "/clear"]))!;
 
   const events = await runConnector(pi, first.id, ["what's the codeword?"]);
@@ -93,14 +93,14 @@ test("PiEngine: a Conversation /clear emptied is still empty after a connector r
   assert.equal(model.seen.at(-1)!.at(-1), "what's the codeword?");
 });
 
-test("PiEngine: /clear on a Conversation with no message yet has nothing to clear, and records nothing", async () => {
-  const pi = piEngineOn([]);
+test("PiHarness: /clear on a Conversation with no message yet has nothing to clear, and records nothing", async () => {
+  const pi = piHarnessOn([]);
   const events = await runConnector(pi, undefined, ["/clear"]);
 
   assert.deepEqual(
     lastTurn(events).map((e) => e.type),
     ["turn_started", "status", "turn_ended"],
   );
-  assert.equal((lastTurn(events)[2] as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((lastTurn(events)[2] as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
   assert.equal(conversationOf(events), undefined, "a never-messaged Conversation isn't announced");
 });

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { EngineQuestion } from "../src/engine/types.ts";
-import type { FakeTurnHandler } from "../src/engine/fakeEngine.ts";
+import type { HarnessQuestion } from "../src/harness/types.ts";
+import type { FakeTurnHandler } from "../src/harness/fakeHarness.ts";
 import { runTurn } from "../src/session/turn.ts";
-import { cmd, makeTurnHarness, until } from "./doubles.ts";
+import { cmd, makeTurnRig, until } from "./doubles.ts";
 
-const SPEND_CAP: EngineQuestion = {
+const SPEND_CAP: HarnessQuestion = {
   toolUseId: "toolu_spend_cap",
   questions: [
     {
@@ -27,7 +27,7 @@ const NOTE_FOR_SPEND_CAP =
   "Options: Stop launching new entries (Recommended) · Kill in-flight runs · Only warn, never stop";
 
 /** A Turn that asks `question` and ends stopped if it is Withdrawn. */
-function askUntilStopped(question: EngineQuestion): FakeTurnHandler {
+function askUntilStopped(question: HarnessQuestion): FakeTurnHandler {
   return async (ctx) => {
     await ctx.ask(question).catch(() => undefined);
     return { outcome: "stopped" };
@@ -36,7 +36,7 @@ function askUntilStopped(question: EngineQuestion): FakeTurnHandler {
 
 test("the Command after a Stop on a pending Question carries a note quoting the Withdrawn Question", async () => {
   const received: (string | undefined)[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received.push(text);
       return text === "commit and confirm what's next" ? askUntilStopped(SPEND_CAP) : async () => ({});
@@ -56,7 +56,7 @@ test("the Command after a Stop on a pending Question carries a note quoting the 
 
 test("a slash command leaves the note for the next Command, which uses it up", async () => {
   const received: (string | undefined)[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received.push(text);
       return text === "commit and confirm what's next" ? askUntilStopped(SPEND_CAP) : async () => ({});
@@ -76,12 +76,12 @@ test("a slash command leaves the note for the next Command, which uses it up", a
   await h.close();
 });
 
-test("a Command that Steers into a Turn the Engine started on its own carries the note", async () => {
+test("a Command that Steers into a Turn the Harness started on its own carries the note", async () => {
   const received: { cause: string; text: string | undefined }[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause, text) => {
       received.push({ cause, text });
-      if (cause === "engine") {
+      if (cause === "harness") {
         return async (ctx) => {
           ctx.emit({ type: "assistant_text", text: "picking back up" });
           await ctx.waitForInterruption();
@@ -97,12 +97,12 @@ test("a Command that Steers into a Turn the Engine started on its own carries th
   h.ctx.currentTurn!.abortController.abort();
   await asking;
 
-  h.session.triggerEngineTurn();
+  h.session.triggerHarnessTurn();
   await until(() => h.ctx.eventBuffer.some((e) => e.text === "picking back up"));
   await runTurn(h.ctx, cmd("Only warn never stop"));
 
   assert.deepEqual(received.slice(1), [
-    { cause: "engine", text: undefined },
+    { cause: "harness", text: undefined },
     { cause: "steer", text: "Only warn never stop" + NOTE_FOR_SPEND_CAP },
   ]);
   await h.close();
@@ -110,11 +110,11 @@ test("a Command that Steers into a Turn the Engine started on its own carries th
 
 test("a Question the connector asks itself leaves no note when a Stop Withdraws it", async () => {
   const received: (string | undefined)[] = [];
-  const modelPicker: EngineQuestion = {
+  const modelPicker: HarnessQuestion = {
     toolUseId: "connector-question-1",
     questions: [{ question: "Which model?", multiSelect: false, options: [{ label: "GPT-5" }, { label: "Sonnet 5.5" }] }],
   };
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received.push(text);
       return text === "/model" ? askUntilStopped(modelPicker) : async () => ({});
@@ -134,7 +134,7 @@ test("a Question the connector asks itself leaves no note when a Stop Withdraws 
 
 test("a note for several Withdrawn questions lists each of them", async () => {
   const received: (string | undefined)[] = [];
-  const jobsAndBuild: EngineQuestion = {
+  const jobsAndBuild: HarnessQuestion = {
     toolUseId: "toolu_jobs_and_build",
     questions: [
       {
@@ -149,7 +149,7 @@ test("a note for several Withdrawn questions lists each of them", async () => {
       },
     ],
   };
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received.push(text);
       return text === "queue up 4 jobs in eng" ? askUntilStopped(jobsAndBuild) : async () => ({});

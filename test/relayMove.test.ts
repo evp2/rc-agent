@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { FakeEngine } from "../src/engine/fakeEngine.ts";
-import type { Engine, EngineKind } from "../src/engine/types.ts";
+import { FakeHarness } from "../src/harness/fakeHarness.ts";
+import type { Harness, HarnessKind } from "../src/harness/types.ts";
 import type { ConnectorState } from "../src/state.ts";
 
 // The state directory lives under the home directory, fixed when the module
@@ -53,25 +53,26 @@ async function fakeRelay(t: TestContext, sessionStatus = 200) {
   return { baseUrl, requests };
 }
 
-/** A fake Engine that already holds {@link CONVERSATION_ID}, recording what each `open()` asked to resume. */
-function recordingEngine(kind: EngineKind) {
-  const fake = new FakeEngine({
+/** A fake Harness that already holds {@link CONVERSATION_ID}, recording what each `open()` asked to resume. */
+function recordingHarness(kind: HarnessKind) {
+  const fake = new FakeHarness({
     kind,
     conversationId: CONVERSATION_ID,
     freshConversationId: "conv-fresh",
     handlerFor: () => async () => undefined,
   });
   const resumes: (string | undefined)[] = [];
-  const engine: Engine = {
+  const harness: Harness = {
     kind: fake.kind,
     capabilities: fake.capabilities,
     verify: () => fake.verify(),
+    checkSetup: () => fake.checkSetup(),
     open: (options) => {
       resumes.push(options.resume);
       return fake.open(options);
     },
   };
-  return { engine, resumes };
+  return { harness, resumes };
 }
 
 function savedState(projectDir: string, overrides: Partial<ConnectorState> = {}): ConnectorState {
@@ -85,7 +86,7 @@ function savedState(projectDir: string, overrides: Partial<ConnectorState> = {})
     staticUrl: SHARE_URL,
     controlUrl: CONTROL_URL,
     conversationId: CONVERSATION_ID,
-    engine: "claude",
+    harness: "claude",
     pid: 1,
     startedAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
@@ -94,20 +95,20 @@ function savedState(projectDir: string, overrides: Partial<ConnectorState> = {})
 }
 
 /**
- * Saves `state` where a Connector for `projectDir` on `engineKind` looks for
+ * Saves `state` where a Connector for `projectDir` on `harnessKind` looks for
  * it, then runs that Connector against `relayBaseUrl` until its loop stops.
  */
 async function startFromSavedState(
   t: TestContext,
-  opts: { relayBaseUrl: string; state: (projectDir: string) => ConnectorState; engineKind?: EngineKind },
+  opts: { relayBaseUrl: string; state: (projectDir: string) => ConnectorState; harnessKind?: HarnessKind },
 ) {
   const projectDir = mkdtempSync(join(tmpdir(), "crc-relay-move-"));
-  const engineKind = opts.engineKind ?? "claude";
-  const path = statePath(projectDir, engineKind);
+  const harnessKind = opts.harnessKind ?? "claude";
+  const path = statePath(projectDir, harnessKind);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(opts.state(projectDir)));
 
-  const { engine, resumes } = recordingEngine(engineKind);
+  const { harness, resumes } = recordingHarness(harnessKind);
   const log = t.mock.method(console, "log", () => undefined);
   const handle = await runConnector(
     {
@@ -116,7 +117,7 @@ async function startFromSavedState(
       projectDir,
       provider: { type: "copilot", model: "auto" },
     },
-    engine,
+    harness,
   );
   await handle.done;
 
@@ -187,13 +188,13 @@ test("state saved for a different project directory is ignored", async (t) => {
   assert.equal(relay.requests.includes(`GET /sessions/${SESSION_ID}`), false);
 });
 
-test("state saved by a different Engine is ignored", async (t) => {
+test("state saved by a different Harness is ignored", async (t) => {
   const relay = await fakeRelay(t);
 
   const { handle, resumes } = await startFromSavedState(t, {
     relayBaseUrl: relay.baseUrl,
-    engineKind: "copilot",
-    state: (projectDir) => savedState(projectDir, { relayBaseUrl: relay.baseUrl, engine: "claude" }),
+    harnessKind: "copilot",
+    state: (projectDir) => savedState(projectDir, { relayBaseUrl: relay.baseUrl, harness: "claude" }),
   });
 
   assert.equal(handle.sessionId, "sess-new");

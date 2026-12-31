@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { subagentGuardrailExtension } from "../src/engine/pi/guardrailExtension.ts";
-import { guardrailExtensionPath, installedPi } from "../src/engine/pi/subagent.ts";
+import { subagentGuardrailExtension } from "../src/harness/pi/guardrailExtension.ts";
+import { guardrailExtensionPath, installedPi } from "../src/harness/pi/subagent.ts";
 
 type Handler = (event: { type: string; payload?: unknown }) => unknown;
 
@@ -136,5 +136,5 @@ test("guardrail extension: a real pi child given no guardrail flags exits non-ze
 });
 
 test("guardrail extension: the source path resolves to this repo's entry when run from source", () => {
-  assert.equal(guardrailExtensionPath(), fileURLToPath(new URL("../src/engine/pi/guardrailExtension.ts", import.meta.url)));
+  assert.equal(guardrailExtensionPath(), fileURLToPath(new URL("../src/harness/pi/guardrailExtension.ts", import.meta.url)));
 });

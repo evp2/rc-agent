@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { hangUntilStopped, sayAndFinish, startBackgroundTaskAndFinish } from "../src/engine/fakeEngine.ts";
+import { hangUntilStopped, sayAndFinish, startBackgroundTaskAndFinish } from "../src/harness/fakeHarness.ts";
 import { reportTasksInterruptedByRestart } from "../src/session/loop.ts";
-import { LOST_CONVERSATION_TEXT } from "../src/session/pump.ts";
+import { handleHarnessEvent, LOST_CONVERSATION_TEXT } from "../src/session/pump.ts";
+import { WakeCauses } from "../src/session/harnessTurn.ts";
 import { runTurn } from "../src/session/turn.ts";
 import { checkForSteer, checkKillRequest } from "../src/session/watchers.ts";
-import { cmd, makeTurnHarness, until } from "./doubles.ts";
+import { cmd, makeTurnRig, until } from "./doubles.ts";
 
-test("the Conversation id is persisted once the Engine reports it, so a restart resumes it", async () => {
-  const h = await makeTurnHarness({ script: { conversationId: "conv-abc" } });
+test("the Conversation id is persisted once the Harness reports it, so a restart resumes it", async () => {
+  const h = await makeTurnRig({ script: { conversationId: "conv-abc" } });
 
   await until(() => h.ctx.conversationId === "conv-abc");
 
@@ -18,7 +19,7 @@ test("the Conversation id is persisted once the Engine reports it, so a restart 
 });
 
 test("a resumed Conversation says nothing on the phone", async () => {
-  const h = await makeTurnHarness({ resume: "conv-abc", script: { conversationId: "conv-abc" } });
+  const h = await makeTurnRig({ resume: "conv-abc", script: { conversationId: "conv-abc" } });
 
   await runTurn(h.ctx, cmd("hello again"));
 
@@ -27,7 +28,7 @@ test("a resumed Conversation says nothing on the phone", async () => {
 });
 
 test("a Conversation that could not be resumed produces a visible status line, and the fresh one is persisted", async () => {
-  const h = await makeTurnHarness({ resume: "conv-gone", script: { freshConversationId: "conv-new" } });
+  const h = await makeTurnRig({ resume: "conv-gone", script: { freshConversationId: "conv-new" } });
 
   await runTurn(h.ctx, cmd("hello again"));
 
@@ -37,8 +38,31 @@ test("a Conversation that could not be resumed produces a visible status line, a
   await h.close();
 });
 
+test("MCP servers the session started without are named on the phone and the terminal, with secrets masked", async (t) => {
+  const h = await makeTurnRig();
+  const printed = t.mock.method(console, "error", () => undefined);
+  const setup = { skills: [], agents: [], instructions: [], mcpServers: [], secrets: ["s3cret"], generatedDir: "/nowhere" };
+
+  await handleHarnessEvent(
+    { ...h.ctx, setup },
+    {
+      type: "mcp_servers_unavailable",
+      servers: [
+        { name: "docs", reason: "refused 'Bearer s3cret'" },
+        { name: "old", reason: "it needs sign-in" },
+      ],
+    },
+    { owner: undefined, wakeCauses: new WakeCauses() },
+  );
+
+  const text = "started without these MCP servers: docs (refused 'Bearer ***'), old (it needs sign-in)";
+  assert.deepEqual(h.ctx.eventBuffer.filter((e) => e.type === "status"), [{ type: "status", text }]);
+  assert.deepEqual(printed.mock.calls.map((c) => c.arguments), [[text]]);
+  await h.close();
+});
+
 test("the session banner is announced once, not above every reply, and again when it changes", async () => {
-  const h = await makeTurnHarness({ script: { announce: { model: "model-a", permissionMode: "bypassPermissions" } } });
+  const h = await makeTurnRig({ script: { announce: { model: "model-a", permissionMode: "bypassPermissions" } } });
   const banners = () => h.ctx.eventBuffer.filter((e) => e.text?.startsWith("session started"));
 
   await until(() => banners().length === 1);
@@ -51,12 +75,12 @@ test("the session banner is announced once, not above every reply, and again whe
   await h.close();
 });
 
-test("the Engine's menu is published to the relay", async () => {
+test("the Harness's menu is published to the relay", async () => {
   const menu = {
     skills: [{ name: "grill-me", description: "Interview me", argumentHint: "" }],
     localCommands: [{ name: "compact", description: "Compact the conversation", argumentHint: "" }],
   };
-  const h = await makeTurnHarness({ script: { menu } });
+  const h = await makeTurnRig({ script: { menu } });
 
   await until(() => h.relay.putSkillsCalls.length === 1);
 
@@ -70,7 +94,7 @@ test("a Background task is tracked in the state file while it runs, for restart 
   const settled = new Promise<void>((resolve) => {
     settle = resolve;
   });
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => startBackgroundTaskAndFinish("bg-1", settled, { toolUseId: "tool-1", description: "sleep 30" }),
   });
 
@@ -86,7 +110,7 @@ test("a Background task is tracked in the state file while it runs, for restart 
 });
 
 test("Background tasks a previous process died holding are reported interrupted, and the tray emptied", async () => {
-  const h = await makeTurnHarness();
+  const h = await makeTurnRig();
 
   reportTasksInterruptedByRestart(h.ctx, [
     { task_id: "bg-1", tool_use_id: "tool-1", description: "npm run dev" },
@@ -114,11 +138,11 @@ test("Background tasks a previous process died holding are reported interrupted,
   await h.close();
 });
 
-test("a Kill from the phone reaches the Engine session once, between Turns too", async () => {
-  const h = await makeTurnHarness();
+test("a Kill from the phone reaches the Harness session once, between Turns too", async () => {
+  const h = await makeTurnRig();
   const killed: string[] = [];
-  const session = h.ctx.engineSession;
-  (h.ctx as { engineSession: typeof session }).engineSession = {
+  const session = h.ctx.harnessSession;
+  (h.ctx as { harnessSession: typeof session }).harnessSession = {
     ...session,
     events: session.events,
     killTask: async (taskId) => {
@@ -136,7 +160,7 @@ test("a Kill from the phone reaches the Engine session once, between Turns too",
 });
 
 test("the Kill watcher sends no request while no Background task is running", async () => {
-  const h = await makeTurnHarness();
+  const h = await makeTurnRig();
   let polled = 0;
   h.relay.getSession = async () => {
     polled++;
@@ -149,8 +173,8 @@ test("the Kill watcher sends no request while no Background task is running", as
   await h.close();
 });
 
-test("an Engine that can't Steer never has a Command Steered into it: it waits its turn", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => hangUntilStopped(), script: { capabilities: { steer: false } } });
+test("a Harness that can't Steer never has a Command Steered into it: it waits its turn", async () => {
+  const h = await makeTurnRig({ handlerFor: () => hangUntilStopped(), script: { capabilities: { steer: false } } });
   let polled = false;
   h.relay.pollCommands = async () => {
     polled = true;
@@ -167,10 +191,10 @@ test("an Engine that can't Steer never has a Command Steered into it: it waits i
   await h.close();
 });
 
-test("a Turn the Engine starts on its own is reported, and holds no Command", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => sayAndFinish("picked the work back up") });
+test("a Turn the Harness starts on its own is reported, and holds no Command", async () => {
+  const h = await makeTurnRig({ handlerFor: () => sayAndFinish("picked the work back up") });
 
-  h.session.triggerEngineTurn();
+  h.session.triggerHarnessTurn();
   await until(() => h.ctx.eventBuffer.some((e) => e.type === "turn_complete"));
 
   assert.ok(h.ctx.eventBuffer.some((e) => e.text === "picked the work back up"));

@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { SessionEvent, ToolResultObject } from "@github/copilot-sdk";
 
-import { CopilotEngine } from "../src/engine/copilot/adapter.ts";
+import { CopilotHarness } from "../src/harness/copilot/adapter.ts";
 import type {
   CopilotCommand,
   CopilotCommandResult,
@@ -17,7 +17,9 @@ import type {
   CopilotTask,
   CopilotUserInputRequest,
   CopilotUserInputResponse,
-} from "../src/engine/copilot/runtime.ts";
+} from "../src/harness/copilot/runtime.ts";
+import type { CopilotSetupPlace, FoundAgent } from "../src/harness/copilot/setup.ts";
+import type { UnavailableServer } from "../src/harness/types.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "copilot");
 
@@ -108,6 +110,10 @@ export class FakeCopilotSession implements CopilotSessionHandle {
   model: CopilotModelChoice = { modelId: "auto" };
   /** Every switch asked of the session, in order. */
   readonly switches: CopilotModelChoice[] = [];
+  /** Why each MCP server that didn't connect didn't, by name. */
+  unavailable: Record<string, string> = {};
+  /** Holds `finishSetup` until it settles, as a server that hangs does. */
+  serversGate: Promise<void> | undefined;
   /** Makes `switchModel` reject, as Copilot does when it refuses a model. */
   switchError: Error | undefined;
   private readonly handlers = new Set<(event: SessionEvent) => void>();
@@ -204,6 +210,11 @@ export class FakeCopilotSession implements CopilotSessionHandle {
     return this.skills;
   }
 
+  async finishSetup(names: string[]): Promise<UnavailableServer[]> {
+    await this.serversGate;
+    return names.filter((name) => name in this.unavailable).map((name) => ({ name, reason: this.unavailable[name] }));
+  }
+
   async invokeCommand(name: string, input?: string): Promise<CopilotCommandResult> {
     this.invoked.push({ name, ...(input !== undefined ? { input } : {}) });
     if (!this.script.onInvoke) throw new Error(`Unknown command: /${name}`);
@@ -259,6 +270,12 @@ export class FakeCopilotRuntime implements CopilotRuntime {
   createError: Error | undefined;
   /** The models Copilot offers the account, in the order it lists them. */
   models: CopilotModel[] = [{ id: "auto", name: "Auto", enabled: true, efforts: [] }];
+  unloadableSkills: string[] = [];
+  unloadableAgents: string[] = [];
+  /** The reason each new session gives for an MCP server that didn't connect. */
+  unavailable: Record<string, string> = {};
+  /** Holds each new session's `finishSetup` until it settles. */
+  serversGate: Promise<void> | undefined;
   /** Makes `listModels` reject. */
   modelsError: Error | undefined;
   /** Holds `listModels` until it settles, as a slow runtime would. */
@@ -281,6 +298,8 @@ export class FakeCopilotRuntime implements CopilotRuntime {
   async createSession(options: CopilotSessionOptions): Promise<FakeCopilotSession> {
     if (this.createError) throw this.createError;
     const s = new FakeCopilotSession(`copilot-${this.sessions.length + 1}`, options, this.script);
+    s.unavailable = this.unavailable;
+    s.serversGate = this.serversGate;
     this.sessions.push(s);
     return s;
   }
@@ -288,6 +307,8 @@ export class FakeCopilotRuntime implements CopilotRuntime {
   async resumeSession(id: string, options: CopilotSessionOptions): Promise<FakeCopilotSession> {
     if (!this.known.has(id)) throw new Error(`Session not found: ${id}`);
     const s = new FakeCopilotSession(id, options, this.script);
+    s.unavailable = this.unavailable;
+    s.serversGate = this.serversGate;
     this.sessions.push(s);
     return s;
   }
@@ -299,13 +320,30 @@ export class FakeCopilotRuntime implements CopilotRuntime {
     return this.models;
   }
 
+  async projectSkillFiles(projectDir: string): Promise<string[]> {
+    const directory = join(projectDir, ".github", "skills");
+    return readdirSync(directory)
+      .filter((name) => !this.unloadableSkills.includes(name))
+      .map((name) => join(directory, name, "SKILL.md"));
+  }
+
+  async projectAgentFiles(projectDir: string): Promise<FoundAgent[]> {
+    const directory = join(projectDir, ".github", "agents");
+    return readdirSync(directory)
+      .map((file) => ({ name: file.replace(".agent.md", ""), description: "Helps", path: join(directory, file) }))
+      .filter(({ name }) => !this.unloadableAgents.includes(name));
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
   }
 }
 
-export function engineOn(runtime: CopilotRuntime, model = "auto"): CopilotEngine {
-  return new CopilotEngine({ startRuntime: async () => runtime, model });
+/** Never the developer's own home, which a setup would be checked against. */
+export const NOWHERE: CopilotSetupPlace = { projectDir: "/nowhere/project", env: { HOME: "/nowhere" } };
+
+export function harnessOn(runtime: CopilotRuntime, model = "auto", place: CopilotSetupPlace = NOWHERE): CopilotHarness {
+  return new CopilotHarness({ startRuntime: async () => runtime, model, ...place });
 }
 
 /** A Turn that runs until the adapter aborts it, then reports the abort the way Copilot does. */

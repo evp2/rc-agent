@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { isAutoCompactDue, maybeSubmitAutoCompact, runConnector } from "../src/session/loop.ts";
 import { SessionEndedError } from "../src/relay/client.ts";
-import { makeTurnHarness } from "./doubles.ts";
+import { makeTurnRig } from "./doubles.ts";
 
 const CFG = { afterMinutes: 30 };
 const NOW = Date.parse("2026-01-01T01:00:00.000Z");
@@ -37,7 +37,7 @@ test("due again once a real Turn completes after the last Auto-compact", () => {
 });
 
 test("maybeSubmitAutoCompact does nothing when the feature is unconfigured", async () => {
-  const h = await makeTurnHarness();
+  const h = await makeTurnRig();
   h.ctx.state.lastRealTurnCompletedAt = minutesAgo(60);
 
   await maybeSubmitAutoCompact(h.ctx);
@@ -46,7 +46,7 @@ test("maybeSubmitAutoCompact does nothing when the feature is unconfigured", asy
 });
 
 test("maybeSubmitAutoCompact submits and persists lastAutoCompactAt once due", async () => {
-  const h = await makeTurnHarness({ config: { inactivityCompact: CFG } });
+  const h = await makeTurnRig({ config: { inactivityCompact: CFG } });
   h.ctx.state.lastRealTurnCompletedAt = new Date(NOW - 31 * 60_000).toISOString();
 
   await maybeSubmitAutoCompact(h.ctx);
@@ -56,7 +56,7 @@ test("maybeSubmitAutoCompact submits and persists lastAutoCompactAt once due", a
 });
 
 test("maybeSubmitAutoCompact does not persist lastAutoCompactAt when the submission fails", async () => {
-  const h = await makeTurnHarness({ config: { inactivityCompact: CFG } });
+  const h = await makeTurnRig({ config: { inactivityCompact: CFG } });
   h.ctx.state.lastRealTurnCompletedAt = new Date(NOW - 31 * 60_000).toISOString();
   h.relay.failNextPostCommand = new Error("network blip");
 
@@ -66,14 +66,14 @@ test("maybeSubmitAutoCompact does not persist lastAutoCompactAt when the submiss
 });
 
 test("maybeSubmitAutoCompact swallows a SessionEndedError like every other best-effort relay call", async () => {
-  const h = await makeTurnHarness({ config: { inactivityCompact: CFG } });
+  const h = await makeTurnRig({ config: { inactivityCompact: CFG } });
   h.ctx.state.lastRealTurnCompletedAt = new Date(NOW - 31 * 60_000).toISOString();
   h.relay.failNextPostCommand = new SessionEndedError();
 
   await assert.doesNotReject(maybeSubmitAutoCompact(h.ctx));
 });
 
-test("an Engine that can't run fails startup before any relay session is made, with the Engine's message", async (t) => {
+test("a Harness that can't run fails startup before any relay session is made, with the Harness's message", async (t) => {
   const requests: string[] = [];
   const relay = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
@@ -83,8 +83,8 @@ test("an Engine that can't run fails startup before any relay session is made, w
   t.after(() => relay.close());
   const { port } = relay.address() as { port: number };
 
-  process.env.CRC_FAKE_ENGINE = "signed-out";
-  t.after(() => delete process.env.CRC_FAKE_ENGINE);
+  process.env.CRC_FAKE_HARNESS = "signed-out";
+  t.after(() => delete process.env.CRC_FAKE_HARNESS);
 
   await assert.rejects(
     runConnector({

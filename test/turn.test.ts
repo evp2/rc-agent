@@ -5,24 +5,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { ClaudeEngine } from "../src/engine/claude/adapter.ts";
+import { ClaudeHarness } from "../src/harness/claude/adapter.ts";
 import {
   askAndFinish,
   hangUntilStopped,
   sayAndFinish,
   startBackgroundTaskAndFinish,
   type FakeTurnHandler,
-} from "../src/engine/fakeEngine.ts";
-import type { EngineUsage } from "../src/engine/types.ts";
+} from "../src/harness/fakeHarness.ts";
+import type { HarnessUsage } from "../src/harness/types.ts";
 import type { CommandRecord } from "../src/relay/client.ts";
 import { contextWarningCrossing, runTurn } from "../src/session/turn.ts";
 import { checkForSteer } from "../src/session/watchers.ts";
 import { assistantText, init, result, scriptedQuery, taskStarted } from "./claudeDoubles.ts";
-import { cmd, makeTurnHarness, until, type TurnHarness } from "./doubles.ts";
+import { cmd, makeTurnRig, until, type TurnRig } from "./doubles.ts";
 
-const types = (h: TurnHarness) => h.ctx.eventBuffer.map((e) => e.type);
-const statuses = (h: TurnHarness) => h.ctx.eventBuffer.filter((e) => e.type === "status").map((e) => e.text);
-const completes = (h: TurnHarness) => h.ctx.eventBuffer.filter((e) => e.type === "turn_complete");
+const types = (h: TurnRig) => h.ctx.eventBuffer.map((e) => e.type);
+const statuses = (h: TurnRig) => h.ctx.eventBuffer.filter((e) => e.type === "status").map((e) => e.text);
+const completes = (h: TurnRig) => h.ctx.eventBuffer.filter((e) => e.type === "turn_complete");
 
 /** A sentinel `race` resolves to when `promise` hasn't settled within `ms`. */
 const TIMED_OUT = Symbol("timed out");
@@ -34,7 +34,7 @@ async function raceWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T | 
 /** A Turn that says one line and ends, reporting `outcome` extras such as Usage or a context reading. */
 function sayAndReport(
   text: string,
-  extra: { usage?: EngineUsage; contextPercentage?: number; outcome?: "success" | "error"; errors?: string[] } = {},
+  extra: { usage?: HarnessUsage; contextPercentage?: number; outcome?: "success" | "error"; errors?: string[] } = {},
 ): FakeTurnHandler {
   return async (ctx) => {
     ctx.emit({ type: "assistant_text", text });
@@ -50,7 +50,7 @@ const workUntilInterrupted: FakeTurnHandler = async (ctx) => {
 };
 
 /** The relay hands `commands` to the next Steer poll, and nothing after that. */
-function queueForSteerPoll(h: TurnHarness, commands: CommandRecord[]): void {
+function queueForSteerPoll(h: TurnRig, commands: CommandRecord[]): void {
   let served = false;
   h.relay.pollCommands = async () => {
     if (served) return [];
@@ -64,14 +64,14 @@ function queueForSteerPoll(h: TurnHarness, commands: CommandRecord[]): void {
  * time a Steer can land. The Turn itself comes back wrapped: returned bare
  * from an async function, it would be awaited right here.
  */
-async function startTurn(h: TurnHarness, command: CommandRecord): Promise<{ turn: Promise<void> }> {
+async function startTurn(h: TurnRig, command: CommandRecord): Promise<{ turn: Promise<void> }> {
   const turn = runTurn(h.ctx, command);
   await until(() => !!h.ctx.currentTurn?.running);
   return { turn };
 }
 
 test("an ordinary Turn holds nothing at the end", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => sayAndFinish("hello") });
+  const h = await makeTurnRig({ handlerFor: () => sayAndFinish("hello") });
 
   await runTurn(h.ctx, cmd("say hello"));
 
@@ -92,7 +92,7 @@ test("a Claude Turn that starts a Background task hands the main loop back once 
   const { query } = scriptedQuery([init(), assistantText("starting a background task"), taskStarted(), result()], {
     staysOpenAfterDrain: true,
   });
-  const h = await makeTurnHarness({ engine: new ClaudeEngine({ query, env: {} }) });
+  const h = await makeTurnRig({ harness: new ClaudeHarness({ query, env: {} }) });
 
   const outcome = await raceWithTimeout(runTurn(h.ctx, cmd("kick off a background task")), 1000);
 
@@ -107,7 +107,7 @@ test("a Claude Turn that starts a Background task hands the main loop back once 
 
 test("a Command sent while a Background task is still running starts once the previous Turn has ended", async () => {
   const neverSettles = new Promise<void>(() => undefined);
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) =>
       text === "start a dev server"
         ? startBackgroundTaskAndFinish("dev-server", neverSettles, { description: "npm run dev" })
@@ -124,7 +124,7 @@ test("a Command sent while a Background task is still running starts once the pr
 });
 
 test("a Steer ends the running Turn, marked steered and silent, and its own Turn becomes the active Command", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause, text) => (cause === "steer" ? sayAndFinish(`steered: ${text}`) : workUntilInterrupted),
   });
   const steer = cmd("a correction");
@@ -148,7 +148,7 @@ test("a Steer ends the running Turn, marked steered and silent, and its own Turn
 
 test("a steered Turn can be Steered again", async () => {
   let steerTurns = 0;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => {
       if (cause !== "steer") return workUntilInterrupted;
       steerTurns += 1;
@@ -171,7 +171,7 @@ test("a steered Turn can be Steered again", async () => {
 });
 
 test("only one Steer per Turn: the rest of the poll is handed back to run afterwards, in order", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => (cause === "steer" ? sayAndFinish("steered") : workUntilInterrupted),
   });
   const steer = cmd("steer A");
@@ -187,13 +187,13 @@ test("only one Steer per Turn: the rest of the poll is handed back to run afterw
   await h.close();
 });
 
-test("a Steer the Engine refuses, because its Turn had just ended, runs next instead of being dropped", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => workUntilInterrupted });
+test("a Steer the Harness refuses, because its Turn had just ended, runs next instead of being dropped", async () => {
+  const h = await makeTurnRig({ handlerFor: () => workUntilInterrupted });
   const late = cmd("arrived just as the Turn ended");
   queueForSteerPoll(h, [late]);
   const { turn } = await startTurn(h, cmd("first"));
-  const refusing = h.ctx.engineSession;
-  (h.ctx as { engineSession: typeof refusing }).engineSession = {
+  const refusing = h.ctx.harnessSession;
+  (h.ctx as { harnessSession: typeof refusing }).harnessSession = {
     ...refusing,
     events: refusing.events,
     send: (text) => refusing.send(text),
@@ -216,7 +216,7 @@ test("a Steer the Engine refuses, because its Turn had just ended, runs next ins
 });
 
 test("a Stop mid-Turn ends it, says so, and releases the claim", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => hangUntilStopped() });
+  const h = await makeTurnRig({ handlerFor: () => hangUntilStopped() });
 
   const { turn } = await startTurn(h, cmd("keep going"));
   h.ctx.currentTurn!.abortController.abort();
@@ -232,7 +232,7 @@ test("a Stop mid-Turn ends it, says so, and releases the claim", async () => {
 
 test("a Stop before the Turn starts settles the claim and still completes the Turn", async () => {
   let started = false;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => {
       started = true;
       return sayAndFinish("should not run");
@@ -243,7 +243,7 @@ test("a Stop before the Turn starts settles the claim and still completes the Tu
 
   await runTurn(h.ctx, cmd("too late"));
 
-  assert.equal(started, false, "the Command never reached the Engine");
+  assert.equal(started, false, "the Command never reached the Harness");
   assert.equal(h.ledger.snapshot(), undefined, "the claim is not left behind");
   assert.equal(h.relay.lastReport, false);
   assert.ok(statuses(h).includes("turn stopped"));
@@ -253,7 +253,7 @@ test("a Stop before the Turn starts settles the claim and still completes the Tu
 
 test("a Stop landing after a Steer is claimed but before its Turn starts discards it, and says so", async () => {
   let steerTurnRan = false;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => {
       if (cause === "steer") steerTurnRan = true;
       return cause === "steer" ? sayAndFinish("steered") : workUntilInterrupted;
@@ -280,7 +280,7 @@ test("a Stop landing after a Steer is claimed but before its Turn starts discard
 });
 
 test("a Question is put in front of the phone, and its Answer continues the Turn", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () =>
       askAndFinish({
         toolUseId: "toolu_q1",
@@ -300,7 +300,7 @@ test("a Question is put in front of the phone, and its Answer continues the Turn
 });
 
 test("no Steer is taken while a Question is pending", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => askAndFinish({ toolUseId: "toolu_q1", questions: [] }),
   });
   let polled = false;
@@ -320,7 +320,7 @@ test("no Steer is taken while a Question is pending", async () => {
 });
 
 test("a Stop tapped while a Question is pending ends the Turn cleanly", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => askAndFinish({ toolUseId: "toolu_q1", questions: [] }) });
+  const h = await makeTurnRig({ handlerFor: () => askAndFinish({ toolUseId: "toolu_q1", questions: [] }) });
 
   const turn = runTurn(h.ctx, cmd("ask me something"));
   await until(() => h.ctx.questionPending);
@@ -335,7 +335,7 @@ test("a Stop tapped while a Question is pending ends the Turn cleanly", async ()
 });
 
 test("a real Command's Turn completing records lastRealTurnCompletedAt", async () => {
-  const h = await makeTurnHarness();
+  const h = await makeTurnRig();
 
   await runTurn(h.ctx, cmd("say hello"));
 
@@ -344,7 +344,7 @@ test("a real Command's Turn completing records lastRealTurnCompletedAt", async (
 });
 
 test("an Auto-compact Command's Turn does not move lastRealTurnCompletedAt, and skips the push", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => sayAndFinish("compacted") });
+  const h = await makeTurnRig({ handlerFor: () => sayAndFinish("compacted") });
 
   await runTurn(h.ctx, cmd("/compact", undefined, "auto"));
 
@@ -363,7 +363,7 @@ test("a real Command steered into a running Auto-compact still counts as real ac
   // confirming one is exactly the "a human showed up" signal that should
   // re-arm Auto-compact's idle clock, even though the Turn it steered *into*
   // was itself the Auto-compact.
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => (cause === "steer" ? sayAndFinish("hi") : workUntilInterrupted),
   });
   queueForSteerPoll(h, [cmd("a real message")]);
@@ -380,7 +380,7 @@ test("a real Command steered into a running Auto-compact still counts as real ac
 });
 
 test("a Context-window warning fires once when the percentage crosses the default threshold", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => sayAndReport("hello", { contextPercentage: 75 }) });
+  const h = await makeTurnRig({ handlerFor: () => sayAndReport("hello", { contextPercentage: 75 }) });
 
   await runTurn(h.ctx, cmd("say hello"));
 
@@ -392,7 +392,7 @@ test("a Context-window warning fires once when the percentage crosses the defaul
 });
 
 test("a Context-window reading below the default threshold stays silent", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => sayAndReport("hello", { contextPercentage: 50 }) });
+  const h = await makeTurnRig({ handlerFor: () => sayAndReport("hello", { contextPercentage: 50 }) });
 
   await runTurn(h.ctx, cmd("say hello"));
 
@@ -419,7 +419,7 @@ test("contextWarningCrossing re-arms once the percentage drops back below thresh
 });
 
 test("a configured Context-window warning threshold overrides the default", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => sayAndReport("hello", { contextPercentage: 60 }),
     config: { contextWarningThresholdPercent: 55 },
   });
@@ -430,8 +430,8 @@ test("a configured Context-window warning threshold overrides the default", asyn
   await h.close();
 });
 
-test("a Context-window overflow fires when the Engine compacts on its own, independently of the warning tier", async () => {
-  const h = await makeTurnHarness({
+test("a Context-window overflow fires when the Harness compacts on its own, independently of the warning tier", async () => {
+  const h = await makeTurnRig({
     handlerFor: () => async (ctx) => {
       ctx.emit({ type: "compacting", trigger: "auto" });
       ctx.emit({ type: "compacted", preTokens: 1000, postTokens: 200, contextPercentage: 80 });
@@ -450,7 +450,7 @@ test("a Context-window overflow fires when the Engine compacts on its own, indep
 });
 
 test("a Context-window overflow does not fire for a manual compaction", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => async (ctx) => {
       ctx.emit({ type: "compacting", trigger: "manual" });
       return { outcome: "success" };
@@ -464,7 +464,7 @@ test("a Context-window overflow does not fire for a manual compaction", async ()
 });
 
 test("a failed Turn leaves nothing held and says why", async () => {
-  const h = await makeTurnHarness({ handlerFor: () => async () => ({ outcome: "error", errors: ["subprocess exited"] }) });
+  const h = await makeTurnRig({ handlerFor: () => async () => ({ outcome: "error", errors: ["subprocess exited"] }) });
 
   await runTurn(h.ctx, cmd("first"));
 
@@ -476,7 +476,7 @@ test("a failed Turn leaves nothing held and says why", async () => {
 });
 
 test("a successful Turn posts a usage event with its cost and token counts", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () =>
       sayAndReport("hello", {
         usage: { inputTokens: 1000, outputTokens: 200, cacheWriteTokens: 30, cacheReadTokens: 15, costUsd: 0.042 },
@@ -502,7 +502,7 @@ test("a successful Turn posts a usage event with its cost and token counts", asy
 });
 
 test("Usage with no dollar cost posts its tokens and leaves the cost out", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () =>
       sayAndReport("hello", { usage: { inputTokens: 10, outputTokens: 2, cacheWriteTokens: 0, cacheReadTokens: 0 } }),
   });
@@ -516,7 +516,7 @@ test("Usage with no dollar cost posts its tokens and leaves the cost out", async
 });
 
 test("an errored Turn still posts a usage event -- usage isn't lost just because the Turn failed", async () => {
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => async () => ({
       outcome: "error",
       errors: ["failed"],
@@ -534,7 +534,7 @@ test("an errored Turn still posts a usage event -- usage isn't lost just because
 });
 
 test("a Turn claimed from the hand-back buffer is promoted, not re-claimed", async () => {
-  const h = await makeTurnHarness();
+  const h = await makeTurnRig();
   const queued = cmd("queued work");
   await h.ledger.hold(queued, "queued");
 
@@ -560,11 +560,11 @@ function makeRepo(origin?: string): string {
   return dir;
 }
 
-const USAGE: EngineUsage = { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd: 0.001 };
+const USAGE: HarnessUsage = { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd: 0.001 };
 
 test("a Turn that committed reports it once, attributed to the repo", async () => {
   const dir = makeRepo("git@github.com:acme/widgets.git");
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     projectDir: dir,
     handlerFor: () => async (ctx) => {
       writeFileSync(join(dir, "feature.ts"), "one\ntwo\n");
@@ -583,7 +583,7 @@ test("a Turn that committed reports it once, attributed to the repo", async () =
 
 test("a Turn that committed nothing reports nothing, but still posts usage attributed to the repo", async () => {
   const dir = makeRepo("git@github.com:acme/widgets.git");
-  const h = await makeTurnHarness({ projectDir: dir, handlerFor: () => sayAndReport("just talking", { usage: USAGE }) });
+  const h = await makeTurnRig({ projectDir: dir, handlerFor: () => sayAndReport("just talking", { usage: USAGE }) });
 
   await runTurn(h.ctx, cmd("what does this do?"));
 

@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
-import type { ArchiveFileOutcome, EngineFile } from "../engine/types";
+import type { ArchiveFileOutcome, HarnessFile } from "../harness/types";
 import type { SessionContext } from "./context";
 import { postAfterBuffered } from "./events";
 
@@ -52,7 +52,7 @@ async function sizeChanged(path: string, byteLength: number): Promise<boolean> {
  * Carries out one `archive_file` call: has the relay sign an upload under
  * the file's own name, streams the file straight to S3, and only then
  * reports the `archived_file` Event. Any failure along the way comes back as
- * a reason the Engine can act on, and emits no Event.
+ * a reason the Harness can act on, and emits no Event.
  *
  * Any path this process can read is allowed, for the same reason as
  * `show_image`: permissions are always bypassed, so a restriction would
@@ -60,7 +60,7 @@ async function sizeChanged(path: string, byteLength: number): Promise<boolean> {
  */
 export async function archiveFile(
   ctx: SessionContext,
-  file: EngineFile,
+  file: HarnessFile,
   signal: AbortSignal,
 ): Promise<ArchiveFileOutcome> {
   const path = resolve(ctx.config.projectDir, file.path);

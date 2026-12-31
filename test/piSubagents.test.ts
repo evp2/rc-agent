@@ -8,14 +8,14 @@ import { after, test } from "node:test";
 import { fauxAssistantMessage, type FauxResponseStep, type JsonObject, type Usage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
-import { guardrailExtensionPath, subagentArgs } from "../src/engine/pi/subagent.ts";
-import type { EngineAnswer, EngineEvent, EngineUsage } from "../src/engine/types.ts";
+import { guardrailExtensionPath, subagentArgs } from "../src/harness/pi/subagent.ts";
+import type { HarnessAnswer, HarnessEvent, HarnessUsage } from "../src/harness/types.ts";
 import type { PiProviderConfig } from "../src/provider.ts";
 import {
   callingTools,
   type ChildPlan,
   FOREIGN_MODEL,
-  piEngineOn,
+  piHarnessOn,
   scriptedCommand,
   startingShell,
   startingSubagent,
@@ -25,18 +25,18 @@ import {
 
 after(() => writePiSettings({}));
 
-type Event<T extends EngineEvent["type"]> = Extract<EngineEvent, { type: T }>;
+type Event<T extends HarnessEvent["type"]> = Extract<HarnessEvent, { type: T }>;
 
 function openOptions(projectDir: string) {
-  return { projectDir, onQuestion: () => new Promise<EngineAnswer>(() => undefined) };
+  return { projectDir, onQuestion: () => new Promise<HarnessAnswer>(() => undefined) };
 }
 
 async function readUntil(
-  it: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  it: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 8000,
-): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`timed out; read ${JSON.stringify(events)}`)), timeoutMs);
@@ -53,16 +53,16 @@ async function readUntil(
   }
 }
 
-const isTurnEnd = (e: EngineEvent) => e.type === "turn_ended";
-const isSettled = (e: EngineEvent) => e.type === "task_settled";
+const isTurnEnd = (e: HarnessEvent) => e.type === "turn_ended";
+const isSettled = (e: HarnessEvent) => e.type === "task_settled";
 
-async function openSession(responses: FauxResponseStep[], options: Parameters<typeof piEngineOn>[1] = {}) {
-  const pi = piEngineOn(responses, options);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+async function openSession(responses: FauxResponseStep[], options: Parameters<typeof piHarnessOn>[1] = {}) {
+  const pi = piHarnessOn(responses, options);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   return { session, it: session.events[Symbol.asyncIterator](), pi };
 }
 
-function only<T extends EngineEvent["type"]>(events: EngineEvent[], type: T): Event<T> {
+function only<T extends HarnessEvent["type"]>(events: HarnessEvent[], type: T): Event<T> {
   const found = events.filter((e): e is Event<T> => e.type === type);
   assert.equal(found.length, 1, `exactly one ${type} in ${JSON.stringify(events)}`);
   return found[0];
@@ -130,7 +130,7 @@ function parentUsage(projectDir: string, conversationId: string): Usage[] {
     .flatMap((entry) => (entry.type === "message" && entry.message.role === "assistant" ? [entry.message.usage] : []));
 }
 
-function expectedUsage(parent: Usage[]): EngineUsage {
+function expectedUsage(parent: Usage[]): HarnessUsage {
   return {
     inputTokens: parent.reduce((n, u) => n + u.input, 0) + CHILD_USAGE.input,
     outputTokens: parent.reduce((n, u) => n + u.output, 0) + CHILD_USAGE.output,
@@ -140,7 +140,7 @@ function expectedUsage(parent: Usage[]): EngineUsage {
   };
 }
 
-function assertUsage(actual: EngineUsage | undefined, expected: EngineUsage): void {
+function assertUsage(actual: HarnessUsage | undefined, expected: HarnessUsage): void {
   assert.ok(actual, "the Turn reported usage");
   const { costUsd: actualCost, ...tokens } = actual;
   const { costUsd: expectedCost, ...expectedTokens } = expected;
@@ -148,11 +148,11 @@ function assertUsage(actual: EngineUsage | undefined, expected: EngineUsage): vo
   assert.ok(Math.abs((actualCost ?? 0) - (expectedCost ?? 0)) < 1e-9, `cost ${actualCost} vs ${expectedCost}`);
 }
 
-function conversationId(events: EngineEvent[]): string {
+function conversationId(events: HarnessEvent[]): string {
   return only(events, "conversation").id;
 }
 
-test("PiEngine: a foreground subagent shows as one task card and its final text is the tool result", async () => {
+test("PiHarness: a foreground subagent shows as one task card and its final text is the tool result", async () => {
   let seen = "";
   const { session, it } = await openSession([
     startingSubagent({ say: "found 3 files", delayMs: 100 }, { id: "call-sub", description: "count files" }),
@@ -187,12 +187,12 @@ test("PiEngine: a foreground subagent shows as one task card and its final text 
   assert.equal(events.filter((e) => e.type === "turn_started").length, 1);
   assert.match(seen, /found 3 files/);
   await session.close();
-  const after: EngineEvent[] = [];
+  const after: HarnessEvent[] = [];
   for await (const event of session.events) after.push(event);
   assert.equal(after.some((e) => e.type === "turn_started"), false, "a foreground result does not wake the model");
 });
 
-test("PiEngine: the child's inner tool calls never reach the phone, only the spawning call shows", async () => {
+test("PiHarness: the child's inner tool calls never reach the phone, only the spawning call shows", async () => {
   const { session, it } = await openSession([
     startingSubagent({ say: "done", inner: true }, { id: "call-sub" }),
     fauxAssistantMessage("ok"),
@@ -208,7 +208,7 @@ test("PiEngine: the child's inner tool calls never reach the phone, only the spa
   await session.close();
 });
 
-test("PiEngine: a background subagent returns its task id at once and wakes the model with its result", async () => {
+test("PiHarness: a background subagent returns its task id at once and wakes the model with its result", async () => {
   let seen = "";
   const { session, it } = await openSession([
     startingSubagent({ say: "the survey is done", delayMs: 400, inner: true }, { id: "call-sub", description: "survey", background: true }),
@@ -237,13 +237,13 @@ test("PiEngine: a background subagent returns its task id at once and wakes the 
   assert.equal(settled.status, "completed");
   assert.equal(settled.summary, "the survey is done");
   assert.ok(types.indexOf("task_settled") < types.indexOf("turn_started"));
-  assert.equal(only(later, "turn_started").cause, "engine");
+  assert.equal(only(later, "turn_started").cause, "harness");
   assert.match(seen, /the survey is done/);
   assert.equal(JSON.stringify(later).includes("inner-secret"), false);
   await session.close();
 });
 
-test("PiEngine: Kill ends one foreground subagent, the Turn carries on, and a child that ignores terminate is still ended", async () => {
+test("PiHarness: Kill ends one foreground subagent, the Turn carries on, and a child that ignores terminate is still ended", async () => {
   const record = recordFile();
   let seen = "";
   const { session, it } = await openSession([
@@ -269,7 +269,7 @@ test("PiEngine: Kill ends one foreground subagent, the Turn carries on, and a ch
   await session.close();
 });
 
-test("PiEngine: Kill of an unknown or settled task does nothing", async () => {
+test("PiHarness: Kill of an unknown or settled task does nothing", async () => {
   const { session, it } = await openSession([
     startingSubagent({ say: "quick" }, { id: "call-sub" }),
     fauxAssistantMessage("ok"),
@@ -279,12 +279,12 @@ test("PiEngine: Kill of an unknown or settled task does nothing", async () => {
   await session.killTask("no-such-task");
   await session.killTask(only(events, "task_started").taskId);
   await session.close();
-  const after: EngineEvent[] = [];
+  const after: HarnessEvent[] = [];
   for await (const event of session.events) after.push(event);
   assert.deepEqual(after, []);
 });
 
-test("PiEngine: Kill between Turns settles a background subagent stopped and wakes the model with that", async () => {
+test("PiHarness: Kill between Turns settles a background subagent stopped and wakes the model with that", async () => {
   const record = recordFile();
   let seen = "";
   const { session, it } = await openSession([
@@ -302,13 +302,13 @@ test("PiEngine: Kill between Turns settles a background subagent stopped and wak
   await session.killTask(taskId);
   const events = await readUntil(it, isTurnEnd);
   assert.equal(only(events, "task_settled").status, "stopped");
-  assert.equal(only(events, "turn_started").cause, "engine");
+  assert.equal(only(events, "turn_started").cause, "harness");
   assert.match(seen, /stopped/);
   await dead(pid);
   await session.close();
 });
 
-test("PiEngine: Stop settles a running foreground subagent stopped before the Turn ends, ends the child and does not wake the model", async () => {
+test("PiHarness: Stop settles a running foreground subagent stopped before the Turn ends, ends the child and does not wake the model", async () => {
   const record = recordFile();
   const { session, it, pi } = await openSession([
     startingSubagent({ hang: true, ignoreTerm: true, record }, { id: "call-sub" }),
@@ -331,7 +331,7 @@ test("PiEngine: Stop settles a running foreground subagent stopped before the Tu
   await session.close();
 });
 
-test("PiEngine: Stop ends a background subagent that outlived its Turn", async () => {
+test("PiHarness: Stop ends a background subagent that outlived its Turn", async () => {
   const record = recordFile();
   const { session, it } = await openSession([
     startingSubagent({ hang: true, record }, { id: "call-sub", background: true }),
@@ -359,7 +359,7 @@ for (const [name, kinds] of [
   ["shell commands fill the cap before a subagent", ["shell", "shell", "subagent", "subagent", "subagent"]],
   ["subagents fill the cap before a shell command", ["subagent", "subagent", "subagent", "subagent", "shell"]],
 ] as const) {
-  test(`PiEngine: the cap of four is shared, ${name}`, async () => {
+  test(`PiHarness: the cap of four is shared, ${name}`, async () => {
     const model = callingTools(backgroundCalls([...kinds]));
     const { session, it } = await openSession(model.steps);
     session.send("start five");
@@ -373,7 +373,7 @@ for (const [name, kinds] of [
   });
 }
 
-test("PiEngine: a foreground subagent counts toward the cap while it runs", async () => {
+test("PiHarness: a foreground subagent counts toward the cap while it runs", async () => {
   const calls: { name: string; args: JsonObject; id: string }[] = [
     ...backgroundCalls(["shell", "shell", "shell"]),
     { name: "subagent", args: { prompt: JSON.stringify({ hang: true }), description: "fg" }, id: "call-fg" },
@@ -391,7 +391,7 @@ test("PiEngine: a foreground subagent counts toward the cap while it runs", asyn
   await session.close();
 });
 
-test("PiEngine: a child that fails settles failed and a foreground call gets the error", async () => {
+test("PiHarness: a child that fails settles failed and a foreground call gets the error", async () => {
   const { session, it } = await openSession([
     startingSubagent({ say: "", exit: 3, stderr: "boom happened" }, { id: "call-sub" }),
     fauxAssistantMessage("it failed"),
@@ -407,7 +407,7 @@ test("PiEngine: a child that fails settles failed and a foreground call gets the
   await session.close();
 });
 
-test("PiEngine: the child gets the session's directory, model and credentials-bearing environment, built-in tools only, and no stored session", async () => {
+test("PiHarness: the child gets the session's directory, model and credentials-bearing environment, built-in tools only, and no stored session", async () => {
   const record = recordFile();
   const { session, it, pi } = await openSession([
     startingSubagent({ say: "ok", record }, { id: "call-sub" }),
@@ -425,10 +425,12 @@ test("PiEngine: the child gets the session's directory, model and credentials-be
   assert.equal(flag("--tools"), "read,bash,edit,write");
   assert.equal(flag("--model"), "anthropic/faux-model");
   assert.ok(flag("--thinking"));
+  const settings = { model: "anthropic/faux-model", thinking: flag("--thinking") };
+  assert.deepEqual(child.argv, subagentArgs({ command: "node", args: [] }, settings), "no declared setup adds nothing");
   await session.close();
 });
 
-test("PiEngine: a subagent on Bedrock is launched with nothing that would let it run the refresh command", async () => {
+test("PiHarness: a subagent on Bedrock is launched with nothing that would let it run the refresh command", async () => {
   const record = recordFile();
   const renew = ["aws-sign-in-7c3e", "--profile", "dev"];
   const command = scriptedCommand();
@@ -465,7 +467,7 @@ async function childFlags(provider: PiProviderConfig, profile?: string): Promise
 
 const PARENT = { type: "anthropic", model: "faux-model" } as const;
 
-test("PiEngine: a subagent that names no profile gets the default profile's model and thinking level", async () => {
+test("PiHarness: a subagent that names no profile gets the default profile's model and thinking level", async () => {
   const flag = await childFlags({
     ...PARENT,
     subagents: { default: { model: "anthropic/cheap-model", thinkingLevel: "low" } },
@@ -474,7 +476,7 @@ test("PiEngine: a subagent that names no profile gets the default profile's mode
   assert.equal(flag("--thinking"), "low");
 });
 
-test("PiEngine: a subagent that names a profile gets that profile, not the default", async () => {
+test("PiHarness: a subagent that names a profile gets that profile, not the default", async () => {
   const flag = await childFlags(
     {
       ...PARENT,
@@ -489,13 +491,13 @@ test("PiEngine: a subagent that names a profile gets that profile, not the defau
   assert.equal(flag("--thinking"), "high");
 });
 
-test("PiEngine: a profile that sets only a thinking level keeps the session's model", async () => {
+test("PiHarness: a profile that sets only a thinking level keeps the session's model", async () => {
   const flag = await childFlags({ ...PARENT, subagents: { default: { thinkingLevel: "minimal" } } });
   assert.equal(flag("--model"), "anthropic/faux-model");
   assert.equal(flag("--thinking"), "minimal");
 });
 
-test("PiEngine: naming a profile that isn't configured is a tool error listing the ones that are, and starts no child", async () => {
+test("PiHarness: naming a profile that isn't configured is a tool error listing the ones that are, and starts no child", async () => {
   const record = recordFile();
   const { session, it } = await openSession(
     [startingSubagent({ say: "ok", record }, { profile: "nope" }), fauxAssistantMessage("fine")],
@@ -534,12 +536,12 @@ async function subagentToolSeenByModel(provider: PiProviderConfig) {
   return seen;
 }
 
-test("PiEngine: with no profiles configured the subagent tool has no profile parameter", async () => {
+test("PiHarness: with no profiles configured the subagent tool has no profile parameter", async () => {
   const tool = await subagentToolSeenByModel(PARENT);
   assert.equal("profile" in tool.parameters.properties, false);
 });
 
-test("PiEngine: with profiles configured the subagent tool lists each one by name and description", async () => {
+test("PiHarness: with profiles configured the subagent tool lists each one by name and description", async () => {
   const tool = await subagentToolSeenByModel({
     ...PARENT,
     subagents: { profiles: { review: { description: "Careful code review" }, quick: {} } },
@@ -549,7 +551,7 @@ test("PiEngine: with profiles configured the subagent tool lists each one by nam
   assert.match(tool.description, /quick/);
 });
 
-test("PiEngine: a real pi child accepts the connector's flags and leaves the session list alone", { timeout: 30_000 }, async () => {
+test("PiHarness: a real pi child accepts the connector's flags and leaves the session list alone", { timeout: 30_000 }, async () => {
   const sessions = join(process.env.PI_CODING_AGENT_DIR!, "sessions");
   const count = () => (existsSync(sessions) ? readdirSync(sessions, { recursive: true }).filter((f) => String(f).endsWith(".jsonl")).length : 0);
   const before = count();
@@ -566,7 +568,7 @@ test("PiEngine: a real pi child accepts the connector's flags and leaves the ses
   await session.close();
 });
 
-test("PiEngine: the child's usage is added to the Turn that waited for it", async () => {
+test("PiHarness: the child's usage is added to the Turn that waited for it", async () => {
   const { session, it, pi } = await openSession([
     startingSubagent({ say: "done", usage: CHILD_USAGE }, { id: "call-sub" }),
     fauxAssistantMessage("ok"),
@@ -577,7 +579,7 @@ test("PiEngine: the child's usage is added to the Turn that waited for it", asyn
   await session.close();
 });
 
-test("PiEngine: a child on a metered provider keeps its dollar figure when the session itself is on a subscription login", async () => {
+test("PiHarness: a child on a metered provider keeps its dollar figure when the session itself is on a subscription login", async () => {
   const { session, it } = await openSession(
     [startingSubagent({ say: "done", usage: CHILD_USAGE }, { profile: "metered" }), fauxAssistantMessage("fine")],
     {
@@ -592,7 +594,7 @@ test("PiEngine: a child on a metered provider keeps its dollar figure when the s
   assert.equal(usage?.costUsd, CHILD_USAGE.cost);
 });
 
-test("PiEngine: a background child's usage goes to the Turn open when it settles", async () => {
+test("PiHarness: a background child's usage goes to the Turn open when it settles", async () => {
   const { session, it, pi } = await openSession([
     startingSubagent({ say: "early", usage: CHILD_USAGE }, { id: "call-sub", background: true }),
     async () => {
@@ -608,7 +610,7 @@ test("PiEngine: a background child's usage goes to the Turn open when it settles
   await session.close();
 });
 
-test("PiEngine: a background child's usage goes to the wake Turn when no Turn is open", async () => {
+test("PiHarness: a background child's usage goes to the wake Turn when no Turn is open", async () => {
   const { session, it, pi } = await openSession([
     startingSubagent({ say: "late", delayMs: 400, usage: CHILD_USAGE }, { id: "call-sub", background: true }),
     fauxAssistantMessage("started it"),
@@ -627,7 +629,7 @@ test("PiEngine: a background child's usage goes to the wake Turn when no Turn is
   await session.close();
 });
 
-test("PiEngine: usage of a child that Stop ended with no Turn open is dropped, not billed to a later Turn", async () => {
+test("PiHarness: usage of a child that Stop ended with no Turn open is dropped, not billed to a later Turn", async () => {
   const record = recordFile();
   const { session, it } = await openSession([
     startingSubagent({ hang: true, usage: CHILD_USAGE, record }, { id: "call-sub", background: true }),
@@ -646,7 +648,7 @@ test("PiEngine: usage of a child that Stop ended with no Turn open is dropped, n
   await session.close();
 });
 
-test("PiEngine: the cap counts a killed task until its process has exited", { skip: process.platform === "win32" }, async () => {
+test("PiHarness: the cap counts a killed task until its process has exited", { skip: process.platform === "win32" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-cap-"));
   const files = [0, 1, 2, 3].map((n) => join(dir, `pid-${n}`));
   const calls = files.map((file, n) => ({
@@ -678,21 +680,21 @@ test("PiEngine: the cap counts a killed task until its process has exited", { sk
   await session.close();
 });
 
-test("PiEngine: closing the session ends a subagent and reports no settle", { skip: process.platform === "win32" }, async () => {
+test("PiHarness: closing the session ends a subagent and reports no settle", { skip: process.platform === "win32" }, async () => {
   const record = recordFile();
   const { session, it } = await openSession([startingSubagent({ hang: true, record }, { id: "call-sub" }), untilAborted]);
   session.send("go");
   await readUntil(it, (e) => e.type === "task_started");
   const { pid } = await eventually(() => recorded(record), "the child to start");
   await session.close();
-  const after: EngineEvent[] = [];
+  const after: HarnessEvent[] = [];
   for await (const event of session.events) after.push(event);
   assert.equal(after.some(isSettled), false, "close emits no settles, so the next start reports the task interrupted");
   await dead(pid);
 });
 
 for (const signal of ["SIGKILL", "SIGTERM"] as const) {
-  test(`PiEngine: a connector ended by ${signal} leaves no subagent running`, { skip: process.platform === "win32" }, async () => {
+  test(`PiHarness: a connector ended by ${signal} leaves no subagent running`, { skip: process.platform === "win32" }, async () => {
     const record = recordFile();
     const host = spawn(process.execPath, ["--import", "tsx", "test/fixtures/piTaskHost.ts", record, "subagent"], {
       stdio: ["ignore", "pipe", "inherit"],
@@ -763,7 +765,7 @@ async function bedrockChild(
 
 const BEDROCK = { type: "bedrock", model: "faux-model" } as const;
 
-test("PiEngine: a Bedrock subagent is launched with the guardrail extension, identifier and version", async () => {
+test("PiHarness: a Bedrock subagent is launched with the guardrail extension, identifier and version", async () => {
   const { argv } = await bedrockChild({ ...BEDROCK, guardrail: GUARDRAIL });
   assert.ok(argv, "the child ran");
   assert.ok(argv.includes("--no-extensions"));
@@ -772,7 +774,7 @@ test("PiEngine: a Bedrock subagent is launched with the guardrail extension, ide
   assert.ok(argv.includes("--bedrock-guardrail-version=DRAFT"));
 });
 
-test("PiEngine: a subagent profile on another provider is launched without the guardrail", async () => {
+test("PiHarness: a subagent profile on another provider is launched without the guardrail", async () => {
   const { argv } = await bedrockChild(
     { ...BEDROCK, guardrail: GUARDRAIL, subagents: { default: { model: `anthropic/${FOREIGN_MODEL}` } } },
     { foreignProviders: ["anthropic"] },
@@ -782,13 +784,13 @@ test("PiEngine: a subagent profile on another provider is launched without the g
   assert.equal(argv.some((a) => a.startsWith("--bedrock-guardrail")), false);
 });
 
-test("PiEngine: with no guardrail configured a Bedrock subagent loads no extension", async () => {
+test("PiHarness: with no guardrail configured a Bedrock subagent loads no extension", async () => {
   const { argv } = await bedrockChild(BEDROCK);
   assert.ok(argv, "the child ran");
   assert.equal(argv.includes("-e"), false);
 });
 
-test("PiEngine: a Bedrock subagent whose guardrail extension is missing does not run and the call fails", async () => {
+test("PiHarness: a Bedrock subagent whose guardrail extension is missing does not run and the call fails", async () => {
   const { argv, events } = await bedrockChild(
     { ...BEDROCK, guardrail: GUARDRAIL },
     { guardrailExtension: join(tmpdir(), "no-such-guardrail-extension.js") },
@@ -803,7 +805,7 @@ for (const [what, guardrail] of [
   ["identifier", { ...GUARDRAIL, identifier: "" }],
   ["version", { ...GUARDRAIL, version: "" }],
 ] as const) {
-  test(`PiEngine: a Bedrock subagent whose guardrail ${what} is empty does not run and the call fails`, async () => {
+  test(`PiHarness: a Bedrock subagent whose guardrail ${what} is empty does not run and the call fails`, async () => {
     const { argv, events } = await bedrockChild({ ...BEDROCK, guardrail });
     assert.equal(argv, undefined);
     const result = only(events, "tool_result");

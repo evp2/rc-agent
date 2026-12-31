@@ -8,9 +8,11 @@ import { test } from "node:test";
 import { type Credential, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-import { PiEngine } from "../../src/engine/pi/adapter";
-import type { EngineAnswer, EngineEvent, EngineQuestion, EngineSession } from "../../src/engine/types";
+import { PiHarness } from "../../src/harness/pi/adapter";
+import type { HarnessAnswer, HarnessEvent, HarnessQuestion, HarnessSession } from "../../src/harness/types";
 import type { PiProviderConfig } from "../../src/provider";
+import { answersFromDeclaredSetup } from "./declaredSetup";
+import { lastingLogins, renewalDue, storedLogin } from "./piLogin";
 
 const developersAuthFile = join(getAgentDir(), "auth.json");
 const agentDir = mkdtempSync(join(tmpdir(), "crc-pi-contract-agent-"));
@@ -27,7 +29,9 @@ const CANDIDATES: { piProvider: string; provider: PiProviderConfig }[] = [
   },
 ];
 
-const SKIP =
+const PI_PROVIDERS = CANDIDATES.map(({ piProvider }) => piProvider);
+
+const NO_CREDENTIAL =
   "no Pi credential -- set ANTHROPIC_API_KEY, or sign in with `pi` (/login anthropic or github-copilot), " +
   "or configure AWS credentials for Bedrock, to exercise the Pi contract";
 
@@ -40,35 +44,33 @@ function developersLogins(): Record<string, Credential> {
   }
 }
 
-async function createModelRuntime(): Promise<ModelRuntime> {
+async function createModelRuntime(logins = lastingLogins(developersLogins())): Promise<ModelRuntime> {
   const credentials = new InMemoryCredentialStore();
-  for (const [id, credential] of Object.entries(developersLogins())) {
+  for (const [id, credential] of Object.entries(logins)) {
     await credentials.modify(id, async () => credential);
   }
   return ModelRuntime.create({ credentials });
 }
 
-let chosen: Promise<PiProviderConfig | undefined> | undefined;
+const skipReason = () => renewalDue(developersLogins(), PI_PROVIDERS) ?? NO_CREDENTIAL;
 
-function usableProvider(): Promise<PiProviderConfig | undefined> {
-  chosen ??= (async () => {
-    try {
-      const runtime = await createModelRuntime();
-      for (const { piProvider, provider } of CANDIDATES) {
-        if ((await runtime.checkAuth(piProvider)) !== undefined) return provider;
-      }
-    } catch {
-      return undefined;
+/** Looked for before each test, because a login can come too close to its renewal during the run. */
+async function usableProvider(): Promise<PiProviderConfig | undefined> {
+  try {
+    const runtime = await createModelRuntime();
+    for (const { piProvider, provider } of CANDIDATES) {
+      if ((await runtime.checkAuth(piProvider)) !== undefined) return provider;
     }
+  } catch {
     return undefined;
-  })();
-  return chosen;
+  }
+  return undefined;
 }
 
 interface Opened {
-  session: EngineSession;
-  it: AsyncIterator<EngineEvent>;
-  questions: EngineQuestion[];
+  session: HarnessSession;
+  it: AsyncIterator<HarnessEvent>;
+  questions: HarnessQuestion[];
 }
 
 const homeDir = mkdtempSync(join(tmpdir(), "crc-pi-contract-home-"));
@@ -80,16 +82,16 @@ function workDir(): string {
 async function openIn(
   provider: PiProviderConfig,
   projectDir: string,
-  options: { resume?: string; answer?: (q: EngineQuestion) => EngineAnswer } = {},
+  options: { resume?: string; answer?: (q: HarnessQuestion) => HarnessAnswer } = {},
 ): Promise<Opened> {
-  const questions: EngineQuestion[] = [];
-  const engine = new PiEngine({ provider, projectDir, homeDir, createModelRuntime });
-  const session = await engine.open({
+  const questions: HarnessQuestion[] = [];
+  const harness = new PiHarness({ provider, projectDir, homeDir, createModelRuntime });
+  const session = await harness.open({
     projectDir,
     resume: options.resume,
     onQuestion: async (q) => {
       questions.push(q);
-      if (!options.answer) return new Promise<EngineAnswer>(() => undefined);
+      if (!options.answer) return new Promise<HarnessAnswer>(() => undefined);
       return options.answer(q);
     },
   });
@@ -99,11 +101,11 @@ async function openIn(
 const TIMED_OUT = Symbol("timed out");
 
 async function collect(
-  iterator: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  iterator: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 120_000,
-): Promise<EngineEvent[]> {
-  const collected: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const collected: HarnessEvent[] = [];
   for (;;) {
     const raced = await Promise.race([
       iterator.next(),
@@ -116,27 +118,27 @@ async function collect(
   }
 }
 
-type Ended = Extract<EngineEvent, { type: "turn_ended" }>;
-type ConversationEvent = Extract<EngineEvent, { type: "conversation" }>;
+type Ended = Extract<HarnessEvent, { type: "turn_ended" }>;
+type ConversationEvent = Extract<HarnessEvent, { type: "conversation" }>;
 
-async function collectTurns(iterator: AsyncIterator<EngineEvent>, count: number, timeoutMs = 180_000): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+async function collectTurns(iterator: AsyncIterator<HarnessEvent>, count: number, timeoutMs = 180_000): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   for (let seen = 0; seen < count; seen++) events.push(...(await collect(iterator, isEnded, timeoutMs)));
   return events;
 }
 
-const isEnded = (e: EngineEvent): boolean => e.type === "turn_ended";
-const endedIn = (events: EngineEvent[]): Ended => events.find(isEnded) as Ended;
-const conversationIn = (events: EngineEvent[]): ConversationEvent =>
+const isEnded = (e: HarnessEvent): boolean => e.type === "turn_ended";
+const endedIn = (events: HarnessEvent[]): Ended => events.find(isEnded) as Ended;
+const conversationIn = (events: HarnessEvent[]): ConversationEvent =>
   events.find((e) => e.type === "conversation") as ConversationEvent;
-const textIn = (events: EngineEvent[]): string =>
+const textIn = (events: HarnessEvent[]): string =>
   events.flatMap((e) => (e.type === "assistant_text" ? [e.text] : [])).join("\n");
 
 const OK = "Reply with the single word OK and nothing else.";
 
-test("PiEngine: a plain Turn reports a Conversation, an announcement, the menu, text, and a successful outcome with Usage", async (t) => {
+test("PiHarness: a plain Turn reports a Conversation, an announcement, the menu, text, and a successful outcome with Usage", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it } = await openIn(provider, workDir());
   try {
     session.send(OK);
@@ -161,9 +163,9 @@ test("PiEngine: a plain Turn reports a Conversation, an announcement, the menu, 
   }
 });
 
-test("PiEngine: a Command sent while a Turn runs waits and runs as a Turn of its own, each with its own Usage", async (t) => {
+test("PiHarness: a Command sent while a Turn runs waits and runs as a Turn of its own, each with its own Usage", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it } = await openIn(provider, workDir());
   try {
     session.send("Reply with the single word ALPHA and nothing else.");
@@ -188,9 +190,9 @@ test("PiEngine: a Command sent while a Turn runs waits and runs as a Turn of its
   }
 });
 
-test("PiEngine: Stop ends the Turn promptly, and the session carries on", async (t) => {
+test("PiHarness: Stop ends the Turn promptly, and the session carries on", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it } = await openIn(provider, workDir());
   try {
     session.send("Count slowly from 1 to 2000, one number per line, with no other text.");
@@ -210,9 +212,9 @@ test("PiEngine: Stop ends the Turn promptly, and the session carries on", async 
   }
 });
 
-test("PiEngine: a Question reaches onQuestion as a Question, and its answer resolves the Turn", async (t) => {
+test("PiHarness: a Question reaches onQuestion as a Question, and its answer resolves the Turn", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it, questions } = await openIn(provider, workDir(), {
     answer: (q) => ({ answers: { [q.questions[0].question]: "blue" } }),
   });
@@ -240,9 +242,9 @@ test("PiEngine: a Question reaches onQuestion as a Question, and its answer reso
   }
 });
 
-test("PiEngine: Stop with a Question pending ends the Turn and the session carries on", async (t) => {
+test("PiHarness: Stop with a Question pending ends the Turn and the session carries on", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it, questions } = await openIn(provider, workDir());
   try {
     session.send(
@@ -263,9 +265,9 @@ test("PiEngine: Stop with a Question pending ends the Turn and the session carri
   }
 });
 
-test("PiEngine: a Conversation resumes across a close and remembers earlier Turns", async (t) => {
+test("PiHarness: a Conversation resumes across a close and remembers earlier Turns", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const dir = workDir();
   const first = await openIn(provider, dir);
   let id: string;
@@ -292,9 +294,9 @@ test("PiEngine: a Conversation resumes across a close and remembers earlier Turn
   }
 });
 
-test("PiEngine: a Conversation Pi doesn't have opens fresh and is reported as lost", async (t) => {
+test("PiHarness: a Conversation Pi doesn't have opens fresh and is reported as lost", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it } = await openIn(provider, workDir(), { resume: "00000000-0000-0000-0000-000000000000" });
   try {
     session.send(OK);
@@ -309,9 +311,9 @@ test("PiEngine: a Conversation Pi doesn't have opens fresh and is reported as lo
   }
 });
 
-test("PiEngine: /compact summarises the Conversation, reports it, and the Conversation carries on", async (t) => {
+test("PiHarness: /compact summarises the Conversation, reports it, and the Conversation carries on", async (t) => {
   const provider = await usableProvider();
-  if (!provider) return t.skip(SKIP);
+  if (!provider) return t.skip(skipReason());
   const { session, it } = await openIn(provider, workDir());
   try {
     session.send("Remember the codeword PERIWINKLE, then write a 150-word paragraph about tide pools.");
@@ -326,7 +328,7 @@ test("PiEngine: /compact summarises the Conversation, reports it, and the Conver
       [{ type: "turn_started", cause: "command" }],
     );
     assert.ok(events.some((e) => e.type === "compacting" && e.trigger === "manual"), "no compacting Event");
-    const compacted = events.find((e) => e.type === "compacted") as Extract<EngineEvent, { type: "compacted" }>;
+    const compacted = events.find((e) => e.type === "compacted") as Extract<HarnessEvent, { type: "compacted" }>;
     assert.ok(compacted, "no compacted Event");
     assert.ok((compacted.preTokens ?? 0) > 0);
     const ended = endedIn(events);
@@ -340,4 +342,12 @@ test("PiEngine: /compact summarises the Conversation, reports it, and the Conver
   } finally {
     await session.close();
   }
+});
+
+test("PiHarness: a declared Harness setup completes a Turn on the stored login", async (t) => {
+  const login = storedLogin(developersLogins(), PI_PROVIDERS);
+  if ("skip" in login) return t.skip(login.skip);
+  const { provider } = CANDIDATES.find(({ piProvider }) => piProvider === login.piProvider)!;
+  const onThatLogin = () => createModelRuntime({ [login.piProvider]: login.credential });
+  await answersFromDeclaredSetup(t, new PiHarness({ provider, projectDir: workDir(), homeDir, createModelRuntime: onThatLogin }));
 });

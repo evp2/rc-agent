@@ -1,13 +1,13 @@
-# claude-remote-control connector
+# rc-agent
 
 When asked to make sure the connector is installed and working, run
 [Verify an install](README.md#verify-an-install) step by step. It is done only
 when every box in its "Summary of pass criteria" checklist is ticked.
 
-## Engines
+## Harnesses
 
-Before adding an Engine or changing an Adapter under `src/engine/`, read the
-[Engine contract](docs/engine-contract.md).
+Before adding a Harness or changing an Adapter under `src/harness/`, read the
+[Harness contract](docs/harness-contract.md).
 
 ## Bumping SDK versions
 
@@ -18,4 +18,31 @@ bumped. For Pi (`@earendil-works/pi-agent-core`, `pi-ai` and `pi-coding-agent`,
 bumped together), `pi.contract.ts` needs `ANTHROPIC_API_KEY`, a `pi` login for
 anthropic or github-copilot, or AWS credentials for Bedrock. Without one it
 skips, which is not a pass. It runs in a throwaway Pi home, so it never writes
-to `~/.pi`.
+to `~/.pi`. It leaves out a stored login that expires within ten minutes, because
+renewing it there could sign you out.
+
+To check only that a declared Harness setup still signs in, run:
+
+```bash
+node --import tsx --test --test-name-pattern="declared" test/contract/*.contract.ts
+```
+
+It runs one Turn per Harness on the login that `claude login`, `copilot login` or
+`pi` stored. An API key or token in the environment doesn't count, and a Harness
+with no stored login skips and says why. On Copilot it also checks that the
+built-in GitHub server stays out, and that it does start without a declaration.
+
+Run `npm run test:setup` after a bump too. It checks what a declared Harness
+setup gives each Harness on the real SDK runtime, with a local fake model, so it
+needs no credential. Only one Copilot test skips, unless it runs on the CLI.
+
+For Copilot it runs on the SDK's bundled runtime, while the connector normally
+drives the installed `copilot` CLI, which updates on its own. After a CLI update
+as well as after an SDK bump, run the suite on the CLI too:
+
+```bash
+COPILOT_SETUP_CLI="$(which copilot)" node --import tsx --test test/setup/copilot.setup.ts
+```
+
+It uses a throwaway home there as well, so it never touches `~/.copilot`. Only
+this run checks Copilot's built-in Skills, because the bundled runtime has none.

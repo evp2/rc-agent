@@ -5,15 +5,15 @@ import { test } from "node:test";
 
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 
-import type { ArchiveFileOutcome, EngineAnswer, EngineEvent, EngineFile, EngineSession } from "../src/engine/types.ts";
-import { piEngineOn } from "./piDoubles.ts";
+import type { ArchiveFileOutcome, HarnessAnswer, HarnessEvent, HarnessFile, HarnessSession } from "../src/harness/types.ts";
+import { piHarnessOn } from "./piDoubles.ts";
 
 async function runCommands(
-  session: EngineSession,
+  session: HarnessSession,
   commands: string[],
-): Promise<EngineEvent[]> {
+): Promise<HarnessEvent[]> {
   for (const command of commands) session.send(command);
-  const events: EngineEvent[] = [];
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -23,16 +23,16 @@ async function runCommands(
   return events;
 }
 
-function lastTurn(events: EngineEvent[]): EngineEvent[] {
+function lastTurn(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(events.findLastIndex((e) => e.type === "turn_started"));
 }
 
-test("PiEngine: /export hands Pi's HTML export over as an Archived file", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("the codeword is ZEBRA")]);
-  const archived: { file: EngineFile; html: string }[] = [];
-  const session = await pi.engine.open({
+test("PiHarness: /export hands Pi's HTML export over as an Archived file", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("the codeword is ZEBRA")]);
+  const archived: { file: HarnessFile; html: string }[] = [];
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     onArchiveFile: async (file): Promise<ArchiveFileOutcome> => {
       archived.push({ file, html: readFileSync(file.path, "utf8") });
       return { archived: true, filename: basename(file.path), byteLength: 1 };
@@ -48,53 +48,53 @@ test("PiEngine: /export hands Pi's HTML export over as an Archived file", async 
     lastTurn(events).map((e) => e.type),
     ["turn_started", "turn_ended"],
   );
-  assert.equal((lastTurn(events)[1] as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((lastTurn(events)[1] as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 });
 
-test("PiEngine: a refused /export is a status and an errored Turn", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("ok")]);
-  const session = await pi.engine.open({
+test("PiHarness: a refused /export is a status and an errored Turn", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("ok")]);
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     onArchiveFile: async () => ({ archived: false, reason: "the upload was refused" }),
   });
   const turn = lastTurn(await runCommands(session, ["hello", "/export"]));
 
   assert.deepEqual(turn[1], { type: "status", text: "the upload was refused" });
-  const ended = turn[2] as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = turn[2] as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "error");
   assert.deepEqual(ended.errors, ["the upload was refused"]);
 });
 
-test("PiEngine: /export with no Archived file route is an errored Turn", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("ok")]);
-  const session = await pi.engine.open({
+test("PiHarness: /export with no Archived file route is an errored Turn", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("ok")]);
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
   const turn = lastTurn(await runCommands(session, ["hello", "/export"]));
-  assert.equal((turn.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "error");
+  assert.equal((turn.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "error");
 });
 
-test("PiEngine: /export with trailing text still runs locally", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("ok")]);
-  const session = await pi.engine.open({
+test("PiHarness: /export with trailing text still runs locally", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("ok")]);
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     onArchiveFile: async () => ({ archived: true, filename: "x.html", byteLength: 1 }),
   });
   const events = await runCommands(session, ["hello", "/export now"]);
   assert.equal(pi.faux.state.callCount, 1);
-  assert.equal((events.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((events.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 });
 
-test("PiEngine: Stop during /export aborts the upload and ends the Turn stopped", async () => {
-  const pi = piEngineOn([fauxAssistantMessage("ok")]);
+test("PiHarness: Stop during /export aborts the upload and ends the Turn stopped", async () => {
+  const pi = piHarnessOn([fauxAssistantMessage("ok")]);
   let reached!: () => void;
   const uploading = new Promise<void>((resolve) => (reached = resolve));
-  const session = await pi.engine.open({
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
     onArchiveFile: (_file, signal) =>
       new Promise<ArchiveFileOutcome>((resolve) => {
         reached();
@@ -117,13 +117,13 @@ test("PiEngine: Stop during /export aborts the upload and ends the Turn stopped"
   assert.equal(outcome, "stopped");
 });
 
-test("PiEngine: the menu lists /export as a Local command", async () => {
-  const pi = piEngineOn([]);
-  const session = await pi.engine.open({
+test("PiHarness: the menu lists /export as a Local command", async () => {
+  const pi = piHarnessOn([]);
+  const session = await pi.harness.open({
     projectDir: pi.projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
-  let menu: Extract<EngineEvent, { type: "menu" }> | undefined;
+  let menu: Extract<HarnessEvent, { type: "menu" }> | undefined;
   for await (const event of session.events) {
     if (event.type === "menu") {
       menu = event;

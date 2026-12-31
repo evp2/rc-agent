@@ -1,8 +1,8 @@
 import type { ConnectorConfig } from "../config";
-import type { Engine, EngineEvent, EngineQuestion, EngineSession } from "../engine/types";
+import type { Harness, HarnessEvent, HarnessQuestion, HarnessSession, HarnessSetup } from "../harness/types";
 import type { CommandRecord, EventInput, RelayClient } from "../relay/client";
-import type { createBannerDeduper } from "./engineEvents";
-import type { EngineStartedTurn } from "./engineTurn";
+import type { createBannerDeduper } from "./harnessEvents";
+import type { HarnessStartedTurn } from "./harnessTurn";
 import type { InFlight } from "./inFlight";
 import type { ConnectorState } from "../state";
 
@@ -34,12 +34,12 @@ export interface CurrentTurn {
    * that Steer is not coming, so the chain ends here rather than wait forever.
    */
   onOtherTurnStarted(): void;
-  /** Ends the chain without waiting on another Turn boundary -- the Engine's event stream is over. */
+  /** Ends the chain without waiting on another Turn boundary -- the Harness's event stream is over. */
   release(): void;
 }
 
-export type TurnCause = Extract<EngineEvent, { type: "turn_started" }>["cause"];
-export type TurnEndedEvent = Extract<EngineEvent, { type: "turn_ended" }>;
+export type TurnCause = Extract<HarnessEvent, { type: "turn_started" }>["cause"];
+export type TurnEndedEvent = Extract<HarnessEvent, { type: "turn_ended" }>;
 
 /**
  * The mutable state shared by every module under `session/`, plus the
@@ -51,11 +51,12 @@ export type TurnEndedEvent = Extract<EngineEvent, { type: "turn_ended" }>;
 export interface SessionContext {
   readonly client: RelayClient;
   readonly config: ConnectorConfig;
-  /** What the session knows about the Engine it drives, beyond the open session itself. */
-  readonly engine: Pick<Engine, "kind" | "capabilities">;
-  /** The one Engine session this connector drives for its whole life. */
-  readonly engineSession: EngineSession;
-  /** Turns an Engine's `announce` into the session banner, deduplicated across Turns. */
+  /** What the session knows about the Harness it drives, beyond the open session itself. */
+  readonly harness: Pick<Harness, "kind" | "capabilities">;
+  /** The one Harness session this connector drives for its whole life. */
+  readonly harnessSession: HarnessSession;
+  readonly setup?: HarnessSetup;
+  /** Turns a Harness's `announce` into the session banner, deduplicated across Turns. */
   readonly bannerFor: ReturnType<typeof createBannerDeduper>;
 
   /** How durable state reaches disk. A field rather than a direct import because the real one resolves a path under the user's home directory, which a test must not write to. */
@@ -67,7 +68,7 @@ export interface SessionContext {
   state: ConnectorState;
   /** Last-published skill+local-command lists, as JSON, so a turn whose lists haven't changed since the last publish (the common case) doesn't PUT anything. */
   lastSkillsJson: string | undefined;
-  /** The Engine's Conversation id, once it is resumable -- what a restart resumes. */
+  /** The Harness's Conversation id, once it is resumable -- what a restart resumes. */
   conversationId: string | undefined;
   eventBuffer: EventInput[];
   running: boolean;
@@ -94,19 +95,19 @@ export interface SessionContext {
   readonly handBackBuffer: CommandRecord[];
 
   /**
-   * Set while the Engine's Question callback is holding a Turn open on a
+   * Set while the Harness's Question callback is holding a Turn open on a
    * pending Question, so {@link watchForSteers} knows not to advance the cursor over
    * a Command the stalled Turn cannot read yet.
    */
   questionPending: boolean;
 
-  /** Questions Withdrawn since the Engine last received a Command or Steer. */
-  withdrawnQuestions: EngineQuestion[];
+  /** Questions Withdrawn since the Harness last received a Command or Steer. */
+  withdrawnQuestions: HarnessQuestion[];
 
   currentTurn: CurrentTurn | undefined;
 
-  /** The Turn the Engine started on its own, while one is running -- what a Command arriving meanwhile Steers. */
-  engineTurn: EngineStartedTurn | undefined;
+  /** The Turn the Harness started on its own, while one is running -- what a Command arriving meanwhile Steers. */
+  harnessTurn: HarnessStartedTurn | undefined;
 
   /**
    * Whether a Context-window warning has already fired for the current

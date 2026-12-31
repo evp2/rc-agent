@@ -10,7 +10,7 @@ import { test } from "node:test";
 process.env.HOME = mkdtempSync(join(tmpdir(), "crc-host-home-"));
 const { RelayClient } = await import("../src/relay/client.ts");
 
-const homeDir = join(process.env.HOME, ".claude-remote-control");
+const homeDir = join(process.env.HOME, ".rc-agent");
 
 async function createSessions(count: number, projectDir: string): Promise<Array<Record<string, unknown>>> {
   const realFetch = globalThis.fetch;
@@ -153,7 +153,7 @@ test("Connectors starting at once on a fresh machine all settle on one host id",
   );
 
   assert.equal(new Set(ids).size, 1, ids.join("\n"));
-  assert.equal(JSON.parse(readFileSync(join(home, ".claude-remote-control", "host.json"), "utf-8")).hostId, ids[0]);
+  assert.equal(JSON.parse(readFileSync(join(home, ".rc-agent", "host.json"), "utf-8")).hostId, ids[0]);
 });
 
 // Every process loads first, then spins to one shared instant, so their first reads of host.json race.

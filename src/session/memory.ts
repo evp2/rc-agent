@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
-import { memoryStartupText } from "../engine/memoryTools";
-import type { OpenOptions, RememberScope } from "../engine/types";
+import { memoryStartupText } from "../harness/memoryTools";
+import type { OpenOptions, RememberScope } from "../harness/types";
 import { projectScope } from "../memory/projectScope";
 import { createMemoryStore, type MemoryScope } from "../memory/store";
 import { STATE_DIR } from "../state";
@@ -12,7 +12,7 @@ async function resolveScope(scope: RememberScope, projectDir: string): Promise<M
   return scope === "global" ? "global" : projectScope(projectDir);
 }
 
-/** The Memory callbacks for an Engine that keeps its Memories in the connector's store. */
+/** The Memory callbacks for a Harness that keeps its Memories in the connector's store. */
 export function memoryOptions(
   projectDir: string,
   root: string = MEMORY_ROOT,

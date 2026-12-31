@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 
-import { engineKindFor, type ConnectorConfig } from "../config";
+import { harnessKindFor, type ConnectorConfig } from "../config";
 import { resolveRelayBaseUrl } from "../relayLookup";
-import { ENGINE_KINDS, type EngineKind } from "../engine/types";
+import { HARNESS_KINDS, type HarnessKind } from "../harness/types";
 import { pairingQrUrl, printPairingQrCode } from "../qr";
 import { RelayClient, SessionEndedError } from "../relay/client";
 import { runConnector } from "../session/loop";
-import { spawnDetached } from "../spawn";
+import { BuildFailedError, spawnDetached } from "../spawn";
+import { reportToStarter } from "../startReport";
 import { isProcessAlive, liveConnector, logPath, readState, statePath, writeState } from "../state";
 import { CONNECTOR_VERSION } from "../version";
 
@@ -44,32 +45,35 @@ function printConnectionReport(
   printShareUrl(state.staticUrl);
 }
 
-const ENGINE_LABEL: Record<EngineKind, string> = { claude: "Claude", copilot: "Copilot", pi: "Pi" };
+export const HARNESS_LABEL: Record<HarnessKind, string> = { claude: "Claude", copilot: "Copilot", pi: "Pi" };
 
-/** Mentions a connector on the other Engine working in the same worktree, which the human has to keep off this one's files. */
-function noteOtherEngine(config: ConnectorConfig): void {
-  const own = engineKindFor(config);
-  for (const other of ENGINE_KINDS.filter((kind) => kind !== own)) {
+/** Mentions a connector on the other Harness working in the same worktree, which the human has to keep off this one's files. */
+function noteOtherHarness(config: ConnectorConfig): void {
+  const own = harnessKindFor(config);
+  for (const other of HARNESS_KINDS.filter((kind) => kind !== own)) {
     const live = liveConnector(config.projectDir, other);
     if (live) {
-      console.log(`Note: a ${ENGINE_LABEL[other]} connector is also running in ${config.projectDir} (pid ${live.pid}).\n`);
+      console.log(`Note: a ${HARNESS_LABEL[other]} connector is also running in ${config.projectDir} (pid ${live.pid}).\n`);
     }
   }
 }
 
 export async function runForeground(config: ConnectorConfig, relay: boolean): Promise<void> {
-  const engine = engineKindFor(config);
-  const existing = liveConnector(config.projectDir, engine);
+  const harness = harnessKindFor(config);
+  const existing = liveConnector(config.projectDir, harness);
   if (existing && existing.pid !== process.pid) {
     throw new Error(
-      `A ${ENGINE_LABEL[engine]} connector is already running for ${config.projectDir} (pid ${existing.pid}).\n` +
+      `A ${HARNESS_LABEL[harness]} connector is already running for ${config.projectDir} (pid ${existing.pid}).\n` +
         `Stop it with 'rc-agent stop' first, or check it with 'rc-agent status'.`,
     );
   }
 
-  noteOtherEngine(config);
+  noteOtherHarness(config);
   const relayBaseUrl = await resolveRelayBaseUrl(config);
-  const handle = await runConnector({ ...config, relayBaseUrl });
+  const handle = await runConnector({ ...config, relayBaseUrl }, undefined, (report) => {
+    if (report.type === "progress") console.log(report.text);
+    return reportToStarter(report);
+  });
   console.log(
     `Session ${handle.sessionId} ${handle.resumed ? "resumed" : "created"} for ${config.projectDir}`,
   );
@@ -90,30 +94,31 @@ export async function start(
   configPath: string,
   relay: boolean,
 ): Promise<void> {
-  const engine = engineKindFor(config);
-  const existing = liveConnector(config.projectDir, engine);
+  const harness = harnessKindFor(config);
+  const existing = liveConnector(config.projectDir, harness);
   if (existing) {
-    console.log(`${ENGINE_LABEL[engine]} is already running for ${config.projectDir} (pid ${existing.pid}).`);
+    console.log(`${HARNESS_LABEL[harness]} is already running for ${config.projectDir} (pid ${existing.pid}).`);
     printConnectionReport(existing, relay);
     return;
   }
 
-  noteOtherEngine(config);
+  noteOtherHarness(config);
   let state;
   try {
-    state = await spawnDetached(config, configPath);
+    state = await spawnDetached(config, configPath, { onProgress: (text) => console.log(text) });
   } catch (e) {
-    const log = logPath(config.projectDir, engine);
+    if (e instanceof BuildFailedError) throw e;
+    const log = logPath(config.projectDir, harness);
     throw new Error(`${(e as Error).message}\n\n${tailLog(log, 20)}`);
   }
   console.log(`Connector started for ${config.projectDir} (pid ${state.pid}).`);
-  console.log(`Logging to ${logPath(config.projectDir, engine)}`);
+  console.log(`Logging to ${logPath(config.projectDir, harness)}`);
   printConnectionReport(state, relay);
 }
 
 export async function stop(config: ConnectorConfig, end: boolean): Promise<void> {
-  const engine = engineKindFor(config);
-  const state = readState(config.projectDir, engine);
+  const harness = harnessKindFor(config);
+  const state = readState(config.projectDir, harness);
   if (!state) {
     console.log(`No connector state for ${config.projectDir}. Nothing to stop.`);
     return;
@@ -164,13 +169,13 @@ export async function stop(config: ConnectorConfig, end: boolean): Promise<void>
  * may be perfectly valid with no process running at all.
  */
 export async function status(config: ConnectorConfig): Promise<void> {
-  const engine = engineKindFor(config);
-  const state = readState(config.projectDir, engine);
+  const harness = harnessKindFor(config);
+  const state = readState(config.projectDir, harness);
   console.log(`version       ${CONNECTOR_VERSION}`);
   console.log(`project dir   ${config.projectDir}`);
-  console.log(`engine        ${ENGINE_LABEL[engine]}`);
-  console.log(`state file    ${statePath(config.projectDir, engine)}`);
-  console.log(`log file      ${logPath(config.projectDir, engine)}`);
+  console.log(`harness        ${HARNESS_LABEL[harness]}`);
+  console.log(`state file    ${statePath(config.projectDir, harness)}`);
+  console.log(`log file      ${logPath(config.projectDir, harness)}`);
 
   if (!state) {
     console.log(`process       not running (no state)`);
@@ -226,7 +231,7 @@ export async function status(config: ConnectorConfig): Promise<void> {
 
   if (!alive) {
     console.log(`\nStart it with 'rc-agent start'.`);
-    const tail = tailLog(logPath(config.projectDir, engine), 15);
+    const tail = tailLog(logPath(config.projectDir, harness), 15);
     if (tail) console.log(`\nLast log lines:\n${tail}`);
   }
 }
@@ -249,8 +254,8 @@ export async function qr(
   showShare: boolean,
   relay: boolean,
 ): Promise<void> {
-  const engine = engineKindFor(config);
-  const state = readState(config.projectDir, engine);
+  const harness = harnessKindFor(config);
+  const state = readState(config.projectDir, harness);
   if (!state) {
     throw new Error(
       `No session for ${config.projectDir}. Start one with 'rc-agent start'.`,

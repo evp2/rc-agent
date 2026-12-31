@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { ENGINE_KINDS, type EngineKind } from "./engine/types";
+import { HARNESS_KINDS, type HarnessKind } from "./harness/types";
 import {
   type BedrockGuardrail,
   PI_THINKING_LEVELS,
@@ -57,15 +57,17 @@ interface ConnectorConfigBase {
    * this is a plain percent rather than a nested config object.
    */
   contextWarningThresholdPercent?: number;
+  /** Absolute path of the config file, when it declares a `harnessSetup`. Absent means the Harness takes whatever it finds for itself. */
+  harnessSetupIn?: string;
 }
 
 export type ConnectorConfig = ConnectorConfigBase &
   (
     | {
-        engine?: Exclude<EngineKind, "pi">;
+        harness?: Exclude<HarnessKind, "pi">;
         provider: ProviderConfig;
       }
-    | { engine: "pi"; provider: PiProviderConfig }
+    | { harness: "pi"; provider: PiProviderConfig }
   );
 
 /** A config whose Relay address is known, whether it was configured or looked up. */
@@ -76,7 +78,7 @@ export function relayProvider(config: ConnectorConfig): {
   providerModel?: string;
   providerRegion?: string;
 } {
-  if (config.engine === "pi") return { providerType: config.provider.type, providerModel: config.provider.model };
+  if (config.harness === "pi") return { providerType: config.provider.type, providerModel: config.provider.model };
   switch (config.provider.type) {
     case "anthropic":
       return { providerType: "anthropic" };
@@ -87,13 +89,13 @@ export function relayProvider(config: ConnectorConfig): {
   }
 }
 
-const ENGINE_PROVIDERS: Record<EngineKind, readonly ProviderConfig["type"][]> = {
+const HARNESS_PROVIDERS: Record<HarnessKind, readonly ProviderConfig["type"][]> = {
   claude: ["anthropic", "bedrock"],
   copilot: ["copilot"],
   pi: ["anthropic", "bedrock", "copilot"],
 };
 
-function impliedEngine(provider: ProviderConfig): EngineKind {
+function impliedHarness(provider: ProviderConfig): HarnessKind {
   switch (provider.type) {
     case "anthropic":
     case "bedrock":
@@ -103,9 +105,9 @@ function impliedEngine(provider: ProviderConfig): EngineKind {
   }
 }
 
-export function engineKindFor(config: ConnectorConfig): EngineKind {
-  if (config.engine) return config.engine;
-  return impliedEngine(config.provider);
+export function harnessKindFor(config: ConnectorConfig): HarnessKind {
+  if (config.harness) return config.harness;
+  return impliedHarness(config.provider);
 }
 
 export function loadConfig(path: string): ConnectorConfig {
@@ -123,6 +125,8 @@ export function loadConfig(path: string): ConnectorConfig {
   const relayBaseUrl = optionalUrl(c, "relayBaseUrl");
   const relayLookupUrl = optionalUrl(c, "relayLookupUrl");
   const connectorCredential = requireConnectorCredential(c, path);
+  if (c.engine !== undefined) throw new Error("'engine' has been renamed to 'harness': update the config file");
+
   const projectDir = typeof c.projectDir === "string" && c.projectDir.length > 0
     ? c.projectDir
     : process.cwd();
@@ -146,20 +150,20 @@ export function loadConfig(path: string): ConnectorConfig {
     throw new Error("'provider.type' must be 'anthropic', 'bedrock' or 'copilot'");
   }
 
-  const engine = optionalEngine(c, providerType as ProviderConfig["type"]);
+  const harness = optionalHarness(c, providerType as ProviderConfig["type"]);
 
-  if (engine !== "pi" && p.subagents !== undefined) {
-    throw new Error("'provider.subagents' is only supported by the pi engine");
+  if (harness !== "pi" && p.subagents !== undefined) {
+    throw new Error("'provider.subagents' is only supported by the pi harness");
   }
-  const claudeExecutable = optionalClaudeExecutable(p, engine ?? impliedEngine({ type: providerType } as ProviderConfig));
+  const claudeExecutable = optionalClaudeExecutable(p, harness ?? impliedHarness({ type: providerType } as ProviderConfig));
   for (const key of ["guardrail", "awsAuthRefresh"]) {
-    if (p[key] !== undefined && (engine !== "pi" || providerType !== "bedrock")) {
-      throw new Error(`'provider.${key}' is only supported by the pi engine with provider.type 'bedrock'`);
+    if (p[key] !== undefined && (harness !== "pi" || providerType !== "bedrock")) {
+      throw new Error(`'provider.${key}' is only supported by the pi harness with provider.type 'bedrock'`);
     }
   }
 
   let provider: ProviderConfig | PiProviderConfig;
-  if (engine === "pi") {
+  if (harness === "pi") {
     const model = optionalString(p, "model");
     const thinkingLevel = optionalThinkingLevel(p);
     const subagents = optionalSubagents(p);
@@ -224,15 +228,21 @@ export function loadConfig(path: string): ConnectorConfig {
     contextWarningThresholdPercent = pct;
   }
 
+  const harnessSetup = c.harnessSetup;
+  if (harnessSetup !== undefined && (typeof harnessSetup !== "object" || harnessSetup === null || Array.isArray(harnessSetup))) {
+    throw new Error("'harnessSetup' must be an object if present");
+  }
+
   return {
     ...(relayBaseUrl ? { relayBaseUrl } : {}),
     ...(relayLookupUrl ? { relayLookupUrl } : {}),
     connectorCredential,
     projectDir: resolve(projectDir),
-    ...(engine ? { engine } : {}),
+    ...(harness ? { harness } : {}),
     provider,
     ...(inactivityCompact ? { inactivityCompact } : {}),
     ...(contextWarningThresholdPercent !== undefined ? { contextWarningThresholdPercent } : {}),
+    ...(harnessSetup ? { harnessSetupIn: resolve(path) } : {}),
   } as ConnectorConfig;
 }
 
@@ -325,11 +335,11 @@ function rejectUnknownKeys(obj: Record<string, unknown>, allowed: string[], path
   }
 }
 
-function optionalClaudeExecutable(provider: Record<string, unknown>, engine: EngineKind): string | undefined {
+function optionalClaudeExecutable(provider: Record<string, unknown>, harness: HarnessKind): string | undefined {
   const value = provider.claudeExecutable;
   if (value === undefined) return undefined;
-  if (engine !== "claude") {
-    throw new Error("'provider.claudeExecutable' is only supported by the claude engine");
+  if (harness !== "claude") {
+    throw new Error("'provider.claudeExecutable' is only supported by the claude harness");
   }
   if (typeof value !== "string" || value.length === 0) {
     throw new Error("'provider.claudeExecutable' must be a non-empty string");
@@ -337,21 +347,21 @@ function optionalClaudeExecutable(provider: Record<string, unknown>, engine: Eng
   return value;
 }
 
-function optionalEngine(obj: Record<string, unknown>, providerType: ProviderConfig["type"]): EngineKind | undefined {
-  const value = obj.engine;
+function optionalHarness(obj: Record<string, unknown>, providerType: ProviderConfig["type"]): HarnessKind | undefined {
+  const value = obj.harness;
   if (value === undefined) return undefined;
-  if (!(ENGINE_KINDS as readonly unknown[]).includes(value)) {
-    throw new Error(`'engine' must be one of: ${ENGINE_KINDS.join(", ")} (got ${JSON.stringify(value)})`);
+  if (!(HARNESS_KINDS as readonly unknown[]).includes(value)) {
+    throw new Error(`'harness' must be one of: ${HARNESS_KINDS.join(", ")} (got ${JSON.stringify(value)})`);
   }
-  const engine = value as EngineKind;
-  const providers = ENGINE_PROVIDERS[engine];
+  const harness = value as HarnessKind;
+  const providers = HARNESS_PROVIDERS[harness];
   if (!providers.includes(providerType)) {
     throw new Error(
-      `'engine' is "${engine}", which cannot run on provider.type '${providerType}'; ` +
+      `'harness' is "${harness}", which cannot run on provider.type '${providerType}'; ` +
         `use provider.type ${providers.map((p) => `'${p}'`).join(" or ")}`,
     );
   }
-  return engine;
+  return harness;
 }
 
 /** Reads an optional string field. An empty string is treated as absent. */

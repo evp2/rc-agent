@@ -1,13 +1,13 @@
-interface ClaudeEngineSettings {
+interface ClaudeHarnessSettings {
   claudeExecutable?: string;
 }
 
-export interface AnthropicProviderConfig extends ClaudeEngineSettings {
+export interface AnthropicProviderConfig extends ClaudeHarnessSettings {
   type: "anthropic";
   apiKeyEnv?: string;
 }
 
-export interface BedrockProviderConfig extends ClaudeEngineSettings {
+export interface BedrockProviderConfig extends ClaudeHarnessSettings {
   type: "bedrock";
   /** Optional -- falls back to the ambient AWS_REGION/AWS_DEFAULT_REGION. */
   region?: string;
@@ -52,7 +52,7 @@ export interface PiProviderConfig {
   awsAuthRefresh?: string[];
 }
 
-/** The providers the Claude Engine runs on. */
+/** The providers the Claude Harness runs on. */
 export type ClaudeProviderConfig = AnthropicProviderConfig | BedrockProviderConfig;
 
 export type ProviderConfig = ClaudeProviderConfig | CopilotProviderConfig;

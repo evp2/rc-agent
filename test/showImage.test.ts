@@ -4,24 +4,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import type { EngineImage, ShowImageOutcome } from "../src/engine/types.ts";
+import type { HarnessImage, ShowImageOutcome } from "../src/harness/types.ts";
 import { runTurn } from "../src/session/turn.ts";
-import { cmd, makeTurnHarness, type FakeRelay, type TurnHarness } from "./doubles.ts";
+import { cmd, makeTurnRig, type FakeRelay, type TurnRig } from "./doubles.ts";
 
 const fixture = (name: string) => join(import.meta.dirname, "fixtures", name);
 const PNG = fixture("pixel.png");
 
 /**
  * Runs one Turn whose body shows `image` and reports what `show_image`
- * returned to the Engine. `arrange` sets the fake relay up first, for the
+ * returned to the Harness. `arrange` sets the fake relay up first, for the
  * cases where the relay or S3 misbehaves.
  */
 async function showInTurn(
-  image: EngineImage,
+  image: HarnessImage,
   arrange: (relay: FakeRelay) => void = () => {},
-): Promise<{ h: TurnHarness; outcome: ShowImageOutcome }> {
+): Promise<{ h: TurnRig; outcome: ShowImageOutcome }> {
   let outcome: ShowImageOutcome | undefined;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => async (turn) => {
       outcome = await turn.showImage(image);
     },
@@ -85,13 +85,13 @@ for (const [file, contentType] of [
 }
 
 /** Asserts a refused `show_image` never got as far as the relay: nothing signed, uploaded or emitted. */
-function assertNoRelayCalls(h: TurnHarness): void {
+function assertNoRelayCalls(h: TurnRig): void {
   assert.deepEqual(h.relay.signed, []);
   assert.deepEqual(h.relay.uploaded, []);
   assert.equal(h.relay.posted.some((e) => e.type === "image"), false);
 }
 
-/** The reason a refused `show_image` gave the Engine, failing the test if it was shown after all. */
+/** The reason a refused `show_image` gave the Harness, failing the test if it was shown after all. */
 function reasonOf(outcome: ShowImageOutcome): string {
   assert.equal(outcome.shown, false, "the image should have been refused");
   return (outcome as { reason: string }).reason;

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { chooseRuntime, clearConversation, resolveModelSettings, sdkSessionConfig } from "../src/engine/copilot/runtime.ts";
-import type { CurrentModel } from "@github/copilot-sdk";
+import { chooseRuntime, clearConversation, resolveModelSettings, runtimeOn, sdkSessionConfig } from "../src/harness/copilot/runtime.ts";
+import type { CopilotClient, CurrentModel } from "@github/copilot-sdk";
 
 function binDirWithCopilot(): string {
   const dir = mkdtempSync(join(tmpdir(), "crc-copilot-bin-"));
@@ -202,4 +202,24 @@ test("clearing a Conversation that can't be put back on its model says it was cl
     switchFails: "model not available",
   });
   await assert.rejects(clearConversation(session), /cleared.*claude-opus-5\.5.*model not available/);
+});
+
+test("a server that needs a sign-in is reported as such, even when Copilot gives an error with it", async () => {
+  const servers = [
+    { name: "locked", status: "needs-auth", error: "401 from the server" },
+    { name: "gone", status: "failed", error: "refused" },
+    { name: "fine", status: "connected" },
+  ];
+  const session = { rpc: { options: { update: async () => ({}) }, mcp: { list: async () => ({ servers }) } } };
+  const client = { rpc: { user: { settings: { get: async () => ({ settings: {} }) } } }, createSession: async () => session };
+  const opened = await runtimeOn(client as unknown as CopilotClient).createSession({
+    model: "auto",
+    workingDirectory: "/p",
+    onPermissionRequest: () => ({ kind: "approve-once" }),
+    onUserInputRequest: async () => ({ answer: "x", wasFreeform: false }),
+  });
+  assert.deepEqual(await opened.finishSetup(["locked", "gone", "fine"], true), [
+    { name: "locked", reason: "needs sign-in" },
+    { name: "gone", reason: "refused" },
+  ]);
 });

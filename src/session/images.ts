@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import type { EngineImage, ShowImageOutcome } from "../engine/types";
+import type { HarnessImage, ShowImageOutcome } from "../harness/types";
 import type { SessionContext } from "./context";
 import { postAfterBuffered } from "./events";
 
@@ -78,15 +78,15 @@ async function readImage(path: string): Promise<{ bytes: Uint8Array; contentType
  * Carries out one `show_image` call: reads the file, checks it really is an
  * image, has the relay sign an upload, sends the bytes straight to S3, and
  * only then reports the `image` Event. Any failure along the way comes back
- * as a reason the Engine can act on, and emits no Event.
+ * as a reason the Harness can act on, and emits no Event.
  *
  * Any path this process can read is allowed. Permissions are always
- * bypassed, so the Engine could copy the file somewhere allowed anyway, and a
+ * bypassed, so the Harness could copy the file somewhere allowed anyway, and a
  * restriction would protect nothing.
  */
 export async function showImage(
   ctx: SessionContext,
-  image: EngineImage,
+  image: HarnessImage,
   signal: AbortSignal,
 ): Promise<ShowImageOutcome> {
   const path = resolve(ctx.config.projectDir, image.path);
@@ -95,7 +95,7 @@ export async function showImage(
   if ("reason" in read) return { shown: false, reason: read.reason };
   const { bytes, contentType } = read;
 
-  // Each stage names itself in the reason, so the Engine can tell a refused
+  // Each stage names itself in the reason, so the Harness can tell a refused
   // signature from a failed upload from a refused Event, and retry or report.
   const failed = (stage: string, e: unknown): ShowImageOutcome => ({
     shown: false,

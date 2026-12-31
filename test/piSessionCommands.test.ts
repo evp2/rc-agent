@@ -6,15 +6,15 @@ import { test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
-import type { EngineAnswer, EngineEvent, EngineSession } from "../src/engine/types.ts";
-import { piEngineOn } from "./piDoubles.ts";
+import type { HarnessAnswer, HarnessEvent, HarnessSession } from "../src/harness/types.ts";
+import { piHarnessOn } from "./piDoubles.ts";
 
 function openOptions(projectDir: string) {
-  return { projectDir, onQuestion: () => new Promise<EngineAnswer>(() => undefined) };
+  return { projectDir, onQuestion: () => new Promise<HarnessAnswer>(() => undefined) };
 }
 
-async function turnEvents(session: EngineSession, count: number): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+async function turnEvents(session: HarnessSession, count: number): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -23,13 +23,13 @@ async function turnEvents(session: EngineSession, count: number): Promise<Engine
   throw new Error("event stream ended");
 }
 
-function lastTurn(events: EngineEvent[]): EngineEvent[] {
+function lastTurn(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(events.findLastIndex((e) => e.type === "turn_started"));
 }
 
-test("PiEngine: /session is one status line with model, effort, messages, tokens, context and Conversation id", async () => {
-  const pi = piEngineOn([() => fauxAssistantMessage("hello")]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /session is one status line with model, effort, messages, tokens, context and Conversation id", async () => {
+  const pi = piHarnessOn([() => fauxAssistantMessage("hello")]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hi");
   session.send("/session");
   const events = await turnEvents(session, 2);
@@ -49,9 +49,9 @@ test("PiEngine: /session is one status line with model, effort, messages, tokens
   assert.ok(text.includes(id));
 });
 
-test("PiEngine: /session on a login billed per call shows dollars", async () => {
-  const pi = piEngineOn([() => fauxAssistantMessage("hello")]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /session on a login billed per call shows dollars", async () => {
+  const pi = piHarnessOn([() => fauxAssistantMessage("hello")]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hi");
   session.send("/session");
   const events = await turnEvents(session, 2);
@@ -61,9 +61,9 @@ test("PiEngine: /session on a login billed per call shows dollars", async () => 
   assert.match(text, /\$\d/);
 });
 
-test("PiEngine: /session on a subscription login shows no dollars", async () => {
-  const pi = piEngineOn([() => fauxAssistantMessage("hello")], { subscription: true });
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /session on a subscription login shows no dollars", async () => {
+  const pi = piHarnessOn([() => fauxAssistantMessage("hello")], { subscription: true });
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hi");
   session.send("/session");
   const events = await turnEvents(session, 2);
@@ -72,9 +72,9 @@ test("PiEngine: /session on a subscription login shows no dollars", async () => 
   assert.doesNotMatch(text, /\$/);
 });
 
-test("PiEngine: /name names the session in Pi's file and sends nothing to the model", async () => {
-  const pi = piEngineOn([() => fauxAssistantMessage("hello")]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /name names the session in Pi's file and sends nothing to the model", async () => {
+  const pi = piHarnessOn([() => fauxAssistantMessage("hello")]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hi");
   session.send("/name  Fixing the build ");
   const events = await turnEvents(session, 2);
@@ -91,20 +91,20 @@ test("PiEngine: /name names the session in Pi's file and sends nothing to the mo
   assert.equal(SessionManager.open(file).getSessionName(), "Fixing the build");
 });
 
-test("PiEngine: /name with no text is refused and names nothing", async () => {
-  const pi = piEngineOn([]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /name with no text is refused and names nothing", async () => {
+  const pi = piHarnessOn([]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("/name");
   const events = await turnEvents(session, 1);
   await session.close();
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "error");
   assert.equal(pi.faux.state.callCount, 0);
 });
 
-test("PiEngine: /reload picks up a new Skill, prompt template and .claude/skills directory, and re-emits menu", async () => {
-  const pi = piEngineOn([]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /reload picks up a new Skill, prompt template and .claude/skills directory, and re-emits menu", async () => {
+  const pi = piHarnessOn([]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   const skill = (dir: string, name: string) => {
     mkdirSync(join(dir, name), { recursive: true });
     writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: d\n---\nbody\n`);
@@ -117,7 +117,7 @@ test("PiEngine: /reload picks up a new Skill, prompt template and .claude/skills
   const events = await turnEvents(session, 1);
   await session.close();
 
-  const menus = events.filter((e) => e.type === "menu") as Extract<EngineEvent, { type: "menu" }>[];
+  const menus = events.filter((e) => e.type === "menu") as Extract<HarnessEvent, { type: "menu" }>[];
   assert.equal(menus.length, 2);
   const names = menus[1].skills.map((s) => s.name);
   for (const n of ["skill:fresh-pi", "skill:fresh-claude", "fresh-tpl"]) assert.ok(names.includes(n), n);
@@ -127,19 +127,19 @@ test("PiEngine: /reload picks up a new Skill, prompt template and .claude/skills
   );
 });
 
-test("PiEngine: the menu lists /session, /name and /reload as Local commands", async () => {
-  const pi = piEngineOn([]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
-  let menu: Extract<EngineEvent, { type: "menu" }> | undefined;
+test("PiHarness: the menu lists /session, /name and /reload as Local commands", async () => {
+  const pi = piHarnessOn([]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
+  let menu: Extract<HarnessEvent, { type: "menu" }> | undefined;
   for await (const e of session.events) if (e.type === "menu") { menu = e; break; }
   await session.close();
   const names = menu!.localCommands.map((c) => c.name);
   for (const n of ["session", "name", "reload"]) assert.ok(names.includes(n), n);
 });
 
-test("PiEngine: /session, /reload and /name run locally even with trailing text", async () => {
-  const pi = piEngineOn([() => fauxAssistantMessage("hello")]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /session, /reload and /name run locally even with trailing text", async () => {
+  const pi = piHarnessOn([() => fauxAssistantMessage("hello")]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("/session please");
   session.send("/reload now ");
   session.send("/name  Two words ");
@@ -147,7 +147,7 @@ test("PiEngine: /session, /reload and /name run locally even with trailing text"
   await session.close();
 
   assert.equal(pi.faux.state.callCount, 0);
-  const ended = events.filter((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>[];
+  const ended = events.filter((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>[];
   assert.deepEqual(
     ended.map((e) => e.outcome),
     ["success", "success", "success"],

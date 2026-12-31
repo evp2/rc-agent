@@ -1,5 +1,5 @@
 /**
- * Contract test for the Copilot adapter: drives {@link CopilotEngine} against
+ * Contract test for the Copilot adapter: drives {@link CopilotHarness} against
  * the installed `copilot` CLI through the exactly-pinned `@github/copilot-sdk`.
  * Everything else under test/ replays recorded session events through a fake
  * runtime; this is the inverse, so a CLI or SDK bump that breaks the
@@ -15,18 +15,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { CopilotEngine } from "../../src/engine/copilot/adapter";
-import { chooseRuntime, startCopilotRuntime } from "../../src/engine/copilot/runtime";
-import type { EngineAnswer, EngineEvent, EngineQuestion, EngineSession } from "../../src/engine/types";
+import { CopilotClient, type CopilotSession, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
+
+import { CopilotHarness } from "../../src/harness/copilot/adapter";
+import { chooseRuntime, resolveCliPath, runtimeOn, startCopilotRuntime } from "../../src/harness/copilot/runtime";
+import type { HarnessAnswer, HarnessEvent, HarnessQuestion, HarnessSession } from "../../src/harness/types";
 import type { CopilotProviderConfig } from "../../src/provider";
+import { answersFromDeclaredSetup, DECLARED_SERVER } from "./declaredSetup";
 
 const PROVIDER: CopilotProviderConfig = { type: "copilot", model: "auto" };
 
 /** The environment the installed-CLI path sees: no token, so only `copilot login` can authenticate it. */
-const LOGIN_ONLY_ENV = { ...process.env, COPILOT_GITHUB_TOKEN: undefined };
+const LOGIN_ONLY_ENV = { ...process.env, COPILOT_GITHUB_TOKEN: undefined, GH_TOKEN: undefined, GITHUB_TOKEN: undefined };
 
-function loginEngine(): CopilotEngine {
-  return new CopilotEngine({ startRuntime: () => startCopilotRuntime(PROVIDER, LOGIN_ONLY_ENV), model: PROVIDER.model });
+function loginHarness(): CopilotHarness {
+  return new CopilotHarness({ startRuntime: () => startCopilotRuntime(PROVIDER, LOGIN_ONLY_ENV), model: PROVIDER.model, projectDir: process.cwd(), env: process.env });
 }
 
 let signedInCheck: Promise<boolean> | undefined;
@@ -50,22 +53,22 @@ function signedIn(): Promise<boolean> {
 
 const SKIP = "no signed-in `copilot` CLI -- run `copilot login` to exercise the Copilot contract";
 
-function openOn(engine: CopilotEngine, projectDir: string, resume?: string): Promise<EngineSession> {
-  return engine.open({
+function openOn(harness: CopilotHarness, projectDir: string, resume?: string): Promise<HarnessSession> {
+  return harness.open({
     projectDir,
     resume,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   });
 }
 
 const TIMED_OUT = Symbol("timed out");
 
 async function collect(
-  iterator: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  iterator: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 120_000,
-): Promise<EngineEvent[]> {
-  const collected: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const collected: HarnessEvent[] = [];
   for (;;) {
     const raced = await Promise.race([
       iterator.next(),
@@ -82,9 +85,9 @@ function workDir(): string {
   return mkdtempSync(join(tmpdir(), "crc-copilot-contract-"));
 }
 
-test("CopilotEngine: with only `copilot login`, the installed CLI reaches an authenticated session and runs a Turn with token Usage and no dollars", async (t) => {
+test("CopilotHarness: with only `copilot login`, the installed CLI reaches an authenticated session and runs a Turn with token Usage and no dollars", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
-  const session = await openOn(loginEngine(), workDir());
+  const session = await openOn(loginHarness(), workDir());
   const it = session.events[Symbol.asyncIterator]();
   session.send("Reply with the single word OK and nothing else.");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -97,27 +100,27 @@ test("CopilotEngine: with only `copilot login`, the installed CLI reaches an aut
     [{ type: "turn_started", cause: "command" }],
   );
   assert.ok(events.some((e) => e.type === "assistant_text"), "no assistant text");
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "success");
   assert.ok(ended.usage && ended.usage.outputTokens > 0, "a Copilot Turn carries token counts");
   assert.equal(ended.usage!.costUsd, undefined, "Copilot reports no dollars");
 });
 
-test("CopilotEngine: with COPILOT_GITHUB_TOKEN, the bundled runtime authenticates on the token", async (t) => {
+test("CopilotHarness: with COPILOT_GITHUB_TOKEN, the bundled runtime authenticates on the token", async (t) => {
   const token = process.env.COPILOT_GITHUB_TOKEN;
   if (!token) return t.skip("COPILOT_GITHUB_TOKEN is not set");
   assert.equal(chooseRuntime(PROVIDER).kind, "bundled");
-  const engine = new CopilotEngine({ startRuntime: () => startCopilotRuntime(PROVIDER), model: PROVIDER.model });
-  await engine.verify();
-  const session = await openOn(engine, workDir());
+  const harness = new CopilotHarness({ startRuntime: () => startCopilotRuntime(PROVIDER), model: PROVIDER.model, projectDir: process.cwd(), env: process.env });
+  await harness.verify();
+  const session = await openOn(harness, workDir());
   await session.close();
 });
 
-test("CopilotEngine: Stop ends the Turn promptly and cancels a detached shell started in it", async (t) => {
+test("CopilotHarness: Stop ends the Turn promptly and cancels a detached shell started in it", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
   const marker = join(dir, "detached-finished.txt");
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
   session.send(
     `Use the bash tool with mode "async" and detach true to start \`sleep 20 && echo finished > ${marker}\` ` +
@@ -132,14 +135,14 @@ test("CopilotEngine: Stop ends the Turn promptly and cancels a detached shell st
   const stoppedAt = Date.now();
   session.stop();
   const events = await collect(it, (e) => e.type === "turn_ended", 30_000);
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "stopped");
   assert.ok(Date.now() - stoppedAt < 10_000, "Stop ended the Turn promptly");
 
   // Past the detached shell's own finish time: had it survived the Stop, it
   // would have written the marker by now. Copilot reports the killed shell as
   // completed meanwhile, which would wake the agent into the stopped work.
-  const afterStop: EngineEvent[] = [];
+  const afterStop: HarnessEvent[] = [];
   const reading = (async () => {
     for (;;) {
       const next = await it.next();
@@ -159,17 +162,17 @@ test("CopilotEngine: Stop ends the Turn promptly and cancels a detached shell st
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CopilotEngine: a Conversation resumes across a runtime restart and remembers earlier Turns", async (t) => {
+test("CopilotHarness: a Conversation resumes across a runtime restart and remembers earlier Turns", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
-  const first = await openOn(loginEngine(), dir);
+  const first = await openOn(loginHarness(), dir);
   const firstEvents = first.events[Symbol.asyncIterator]();
   first.send("Remember this codeword for later: CONTRACT-OTTER-17. Reply with just OK.");
   const opened = await collect(firstEvents, (e) => e.type === "turn_ended");
   await first.close();
-  const conversationId = (opened.find((e) => e.type === "conversation") as Extract<EngineEvent, { type: "conversation" }>).id;
+  const conversationId = (opened.find((e) => e.type === "conversation") as Extract<HarnessEvent, { type: "conversation" }>).id;
 
-  const second = await openOn(loginEngine(), dir, conversationId);
+  const second = await openOn(loginHarness(), dir, conversationId);
   const it = second.events[Symbol.asyncIterator]();
   second.send("What codeword did I ask you to remember? Reply with just the codeword.");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -187,10 +190,10 @@ test("CopilotEngine: a Conversation resumes across a runtime restart and remembe
   assert.match(said, /CONTRACT-OTTER-17/);
 });
 
-test("CopilotEngine: /clear empties the Conversation, which keeps its id and forgets earlier Turns", async (t) => {
+test("CopilotHarness: /clear empties the Conversation, which keeps its id and forgets earlier Turns", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   // A failed assertion would otherwise leave the runtime, and the test, running.
   t.after(() => session.close());
   const it = session.events[Symbol.asyncIterator]();
@@ -204,7 +207,7 @@ test("CopilotEngine: /clear empties the Conversation, which keeps its id and for
     cleared.filter((e) => e.type === "status"),
     [{ type: "status", text: "conversation cleared" }],
   );
-  assert.equal((cleared.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((cleared.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 
   session.send("What codeword did I ask you to remember? Reply with just the codeword, or NONE if I gave you none.");
   const asked = await collect(it, (e) => e.type === "turn_ended");
@@ -217,23 +220,23 @@ test("CopilotEngine: /clear empties the Conversation, which keeps its id and for
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CopilotEngine: a Conversation Copilot doesn't have opens fresh and is reported as lost", async (t) => {
+test("CopilotHarness: a Conversation Copilot doesn't have opens fresh and is reported as lost", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
-  const session = await openOn(loginEngine(), workDir(), "00000000-0000-0000-0000-000000000000");
+  const session = await openOn(loginHarness(), workDir(), "00000000-0000-0000-0000-000000000000");
   const [conversation] = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "conversation");
   await session.close();
-  assert.equal((conversation as Extract<EngineEvent, { type: "conversation" }>).resumed, false);
-  assert.equal((conversation as Extract<EngineEvent, { type: "conversation" }>).lostPrevious, true);
+  assert.equal((conversation as Extract<HarnessEvent, { type: "conversation" }>).resumed, false);
+  assert.equal((conversation as Extract<HarnessEvent, { type: "conversation" }>).lostPrevious, true);
 });
 
-function turnsEnded(count: number): (e: EngineEvent) => boolean {
+function turnsEnded(count: number): (e: HarnessEvent) => boolean {
   let ended = 0;
   return (e) => e.type === "turn_ended" && ++ended === count;
 }
 
-test("CopilotEngine: a Steer lets the running tool call finish, cuts the Turn there, and runs next", async (t) => {
+test("CopilotHarness: a Steer lets the running tool call finish, cuts the Turn there, and runs next", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
-  const session = await openOn(loginEngine(), workDir());
+  const session = await openOn(loginHarness(), workDir());
   const it = session.events[Symbol.asyncIterator]();
   const steps = [1, 2, 3, 4, 5].map((i) => `\`sleep 4 && echo step${i}\``).join(", then ");
   session.send(
@@ -241,7 +244,7 @@ test("CopilotEngine: a Steer lets the running tool call finish, cuts the Turn th
       `before starting the next: ${steps}. After all five, reply with just DONE.`,
   );
   const before = await collect(it, (e) => e.type === "tool_use" && JSON.stringify(e.input).includes("step2"));
-  const step2 = before.at(-1) as Extract<EngineEvent, { type: "tool_use" }>;
+  const step2 = before.at(-1) as Extract<HarnessEvent, { type: "tool_use" }>;
   session.steer("Stop the remaining steps. Reply with just the word PINEAPPLE.");
   const events = await collect(it, turnsEnded(2));
   await session.close();
@@ -267,10 +270,10 @@ test("CopilotEngine: a Steer lets the running tool call finish, cuts the Turn th
 
 const ASK = "Use the ask_user tool to ask me whether I prefer red or blue, offering exactly those two choices. After I answer, reply with just my answer in uppercase.";
 
-test("CopilotEngine: a question reaches onQuestion as a one-question Question, and its answer resolves the Turn", async (t) => {
+test("CopilotHarness: a question reaches onQuestion as a one-question Question, and its answer resolves the Turn", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
-  const asked: EngineQuestion[] = [];
-  const session = await loginEngine().open({
+  const asked: HarnessQuestion[] = [];
+  const session = await loginHarness().open({
     projectDir: workDir(),
     onQuestion: async (question) => {
       asked.push(question);
@@ -290,19 +293,19 @@ test("CopilotEngine: a question reaches onQuestion as a one-question Question, a
   assert.equal(asked[0].questions[0].options.length, 2);
   assert.match(asked[0].toolUseId, /^call_/, "keyed by the question tool's call");
   assert.ok(!events.some((e) => e.type === "tool_use" && e.name === "ask_user"), "the question tool isn't shown as a tool call");
-  assert.equal((events.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((events.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
   const said = events.filter((e) => e.type === "assistant_text").map((e) => (e as { text: string }).text).join(" ");
   assert.match(said, new RegExp(asked[0].questions[0].options.at(-1)!.label, "i"));
 });
 
-test("CopilotEngine: Stop with a question pending ends the Turn, and the session carries on with nothing stale", async (t) => {
+test("CopilotHarness: Stop with a question pending ends the Turn, and the session carries on with nothing stale", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   let withdrawn: AbortSignal | undefined;
-  const session = await loginEngine().open({
+  const session = await loginHarness().open({
     projectDir: workDir(),
     onQuestion: (_q, signal) => {
       withdrawn = signal;
-      return new Promise<EngineAnswer>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("stopped"))));
+      return new Promise<HarnessAnswer>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("stopped"))));
     },
   });
   const it = session.events[Symbol.asyncIterator]();
@@ -313,7 +316,7 @@ test("CopilotEngine: Stop with a question pending ends the Turn, and the session
   const stoppedAt = Date.now();
   session.stop();
   const stopped = await collect(it, (e) => e.type === "turn_ended", 30_000);
-  assert.equal((stopped.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "stopped");
+  assert.equal((stopped.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "stopped");
   assert.ok(Date.now() - stoppedAt < 10_000, "Stop ended the Turn promptly");
   assert.equal(withdrawn!.aborted, true);
 
@@ -324,10 +327,10 @@ test("CopilotEngine: Stop with a question pending ends the Turn, and the session
     next.filter((e) => e.type === "turn_started"),
     [{ type: "turn_started", cause: "command" }],
   );
-  assert.equal((next.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((next.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 });
 
-test("CopilotEngine: the menu lists the project's Skills and Local commands, and /compact runs as an ordinary Turn", async (t) => {
+test("CopilotHarness: the menu lists the project's Skills and Local commands, and /compact runs as an ordinary Turn", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
   mkdirSync(join(dir, ".claude", "skills", "hello"), { recursive: true });
@@ -335,10 +338,10 @@ test("CopilotEngine: the menu lists the project's Skills and Local commands, and
     join(dir, ".claude", "skills", "hello", "SKILL.md"),
     "---\nname: hello\ndescription: Says hello back.\n---\nReply with exactly HELLO-SKILL-RAN and nothing else.\n",
   );
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
   const [menu] = (await collect(it, (e) => e.type === "menu", 30_000)).filter((e) => e.type === "menu") as Extract<
-    EngineEvent,
+    HarnessEvent,
     { type: "menu" }
   >[];
   assert.ok(menu.skills.some((s) => s.name === "hello"), "the project's Skill is on the menu");
@@ -363,7 +366,7 @@ test("CopilotEngine: the menu lists the project's Skills and Local commands, and
     "a /compact is manual, so the phone shows no overflow notice for it",
   );
   assert.ok(compacted.some((e) => e.type === "compacted"));
-  assert.equal((compacted.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((compacted.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 
   session.send("/usage");
   const usage = await collect(it, (e) => e.type === "turn_ended");
@@ -374,11 +377,11 @@ test("CopilotEngine: the menu lists the project's Skills and Local commands, and
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CopilotEngine: /model and /effort are the connector's own, and /model switches through its picker", async (t) => {
+test("CopilotHarness: /model and /effort are the connector's own, and /model switches through its picker", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
-  const asked: EngineQuestion[] = [];
-  const session = await loginEngine().open({
+  const asked: HarnessQuestion[] = [];
+  const session = await loginHarness().open({
     projectDir: dir,
     onQuestion: async (q) => {
       asked.push(q);
@@ -389,7 +392,7 @@ test("CopilotEngine: /model and /effort are the connector's own, and /model swit
   t.after(() => session.close());
   const it = session.events[Symbol.asyncIterator]();
   const [menu] = (await collect(it, (e) => e.type === "menu", 30_000)).filter((e) => e.type === "menu") as Extract<
-    EngineEvent,
+    HarnessEvent,
     { type: "menu" }
   >[];
   const listed = menu.localCommands.filter((c) => c.name === "model" || c.name === "effort");
@@ -410,28 +413,28 @@ test("CopilotEngine: /model and /effort are the connector's own, and /model swit
     `options: ${JSON.stringify(asked[0]?.questions[0].options)}`,
   );
   assert.deepEqual(picked.filter((e) => e.type === "status"), [{ type: "status", text: "model set to Auto" }]);
-  assert.equal((picked.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
+  assert.equal((picked.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
 
   session.send("/models auto");
   const typed = await collect(it, (e) => e.type === "turn_ended");
   assert.deepEqual(typed.filter((e) => e.type === "status"), [{ type: "status", text: "model set to Auto" }]);
 
   session.send("/effort");
-  const effort = (await collect(it, (e) => e.type === "turn_ended")).at(-1) as Extract<EngineEvent, { type: "turn_ended" }>;
+  const effort = (await collect(it, (e) => e.type === "turn_ended")).at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(effort.outcome, "error");
   assert.deepEqual(effort.errors, ["Auto has no effort levels to choose from"]);
   rmSync(dir, { recursive: true, force: true });
 });
 
-type TaskStarted = Extract<EngineEvent, { type: "task_started" }>;
-type TaskSettled = Extract<EngineEvent, { type: "task_settled" }>;
+type TaskStarted = Extract<HarnessEvent, { type: "task_started" }>;
+type TaskSettled = Extract<HarnessEvent, { type: "task_settled" }>;
 
 function detachedShell(command: string): string {
   return `Use the bash tool with mode "async" and detach true to start \`${command}\` as a detached shell, and do not wait for it.`;
 }
 
 /** Reads everything the session emits into `into` until the stream ends. */
-function drain(it: AsyncIterator<EngineEvent>, into: EngineEvent[]): Promise<void> {
+function drain(it: AsyncIterator<HarnessEvent>, into: HarnessEvent[]): Promise<void> {
   return (async () => {
     for (;;) {
       const next = await it.next();
@@ -441,10 +444,10 @@ function drain(it: AsyncIterator<EngineEvent>, into: EngineEvent[]): Promise<voi
   })();
 }
 
-test("CopilotEngine: a detached shell is a Background task anchored to its tool call, and finishing wakes the agent into an Engine-started Turn", async (t) => {
+test("CopilotHarness: a detached shell is a Background task anchored to its tool call, and finishing wakes the agent into a Harness-started Turn", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
   session.send(
     `${detachedShell(`sleep 10 && echo finished > ${join(dir, "done.txt")}`)} ` +
@@ -457,7 +460,7 @@ test("CopilotEngine: a detached shell is a Background task anchored to its tool 
 
   const detachedCall = events.find(
     (e) => e.type === "tool_use" && (e.input as { detach?: boolean }).detach === true,
-  ) as Extract<EngineEvent, { type: "tool_use" }> | undefined;
+  ) as Extract<HarnessEvent, { type: "tool_use" }> | undefined;
   assert.ok(detachedCall, "the model started a Copilot detached shell, which is what this test is about");
   const started = events.filter((e) => e.type === "task_started") as TaskStarted[];
   assert.equal(started.length, 1, `one Background task; the foreground shell isn't one: ${JSON.stringify(started)}`);
@@ -468,23 +471,23 @@ test("CopilotEngine: a detached shell is a Background task anchored to its tool 
   const settled = events[settledAt] as TaskSettled;
   assert.equal(settled.taskId, started[0].taskId);
   assert.equal(settled.status, "completed");
-  const wakeAt = events.findIndex((e) => e.type === "turn_started" && e.cause === "engine");
+  const wakeAt = events.findIndex((e) => e.type === "turn_started" && e.cause === "harness");
   assert.ok(wakeAt > settledAt, "settled before the Turn it woke the agent into started");
   assert.deepEqual(
     second.filter((e) => e.type === "turn_started"),
-    [{ type: "turn_started", cause: "engine" }],
+    [{ type: "turn_started", cause: "harness" }],
   );
-  assert.equal((second.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success");
-  const lastSet = events.filter((e) => e.type === "tasks_changed").at(-1) as Extract<EngineEvent, { type: "tasks_changed" }>;
+  assert.equal((second.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success");
+  const lastSet = events.filter((e) => e.type === "tasks_changed").at(-1) as Extract<HarnessEvent, { type: "tasks_changed" }>;
   assert.deepEqual(lastSet.tasks, [], "the tray is empty again");
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CopilotEngine: Kill ends a detached shell while the Turn keeps running, and wakes nothing", async (t) => {
+test("CopilotHarness: Kill ends a detached shell while the Turn keeps running, and wakes nothing", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
   const marker = join(dir, "killed-finished.txt");
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
   session.send(
     `${detachedShell(`sleep 20 && echo finished > ${marker}`)} ` +
@@ -503,9 +506,9 @@ test("CopilotEngine: Kill ends a detached shell while the Turn keeps running, an
     events.findIndex((e) => e.type === "task_settled") < events.findIndex((e) => e.type === "turn_ended"),
     "settled while the Turn was still running",
   );
-  assert.equal((events.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "success", "the Turn kept running");
+  assert.equal((events.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "success", "the Turn kept running");
 
-  const after: EngineEvent[] = [];
+  const after: HarnessEvent[] = [];
   const reading = drain(it, after);
   await new Promise((r) => setTimeout(r, 25_000));
   await session.close();
@@ -515,16 +518,16 @@ test("CopilotEngine: Kill ends a detached shell while the Turn keeps running, an
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CopilotEngine: closing ends a detached shell that would outlive the runtime, without reporting it settled", async (t) => {
+test("CopilotHarness: closing ends a detached shell that would outlive the runtime, without reporting it settled", async (t) => {
   if (!(await signedIn())) return t.skip(SKIP);
   const dir = workDir();
   const marker = join(dir, "outlived.txt");
-  const session = await openOn(loginEngine(), dir);
+  const session = await openOn(loginHarness(), dir);
   const it = session.events[Symbol.asyncIterator]();
   session.send(`${detachedShell(`sleep 15 && echo finished > ${marker}`)} Then reply with just STARTED.`);
   const events = await collect(it, (e) => e.type === "turn_ended");
   if (!events.some((e) => e.type === "task_started")) events.push(...(await collect(it, (e) => e.type === "task_started")));
-  const rest: EngineEvent[] = [];
+  const rest: HarnessEvent[] = [];
   const reading = drain(it, rest);
   await session.close();
   await reading;
@@ -532,4 +535,63 @@ test("CopilotEngine: closing ends a detached shell that would outlive the runtim
   await new Promise((r) => setTimeout(r, 20_000));
   assert.equal(existsSync(marker), false, "the detached shell did not outlive the connector");
   rmSync(dir, { recursive: true, force: true });
+});
+
+/** The installed CLI on its stored login, keeping hold of the SDK session, which alone lists the MCP servers. */
+class WatchedClient extends CopilotClient {
+  session: CopilotSession | undefined;
+
+  override async createSession(config: SessionConfig): Promise<CopilotSession> {
+    this.session = await super.createSession(config);
+    return this.session;
+  }
+}
+
+function watchedHarness(): { harness: CopilotHarness; startedServers: () => Promise<string[]> } {
+  let client: WatchedClient | undefined;
+  const harness = new CopilotHarness({
+    startRuntime: async (env) => {
+      client = new WatchedClient({ connection: RuntimeConnection.forStdio({ path: resolveCliPath(PROVIDER.cliPath, env) }), env });
+      await client.start();
+      return runtimeOn(client);
+    },
+    model: PROVIDER.model,
+    projectDir: process.cwd(),
+    env: LOGIN_ONLY_ENV,
+  });
+  const startedServers = async () => {
+    const { servers } = await client!.session!.rpc.mcp.list();
+    return servers.filter(({ status }) => status !== "disabled" && status !== "not_configured").map(({ name }) => name);
+  };
+  return { harness, startedServers };
+}
+
+const GITHUB_SERVER = "github-mcp-server";
+
+test("CopilotHarness: a declared Harness setup completes a Turn on the stored login, without Copilot's built-in GitHub server", async (t) => {
+  if (!(await signedIn())) return t.skip(SKIP);
+  const { harness, startedServers } = watchedHarness();
+  await answersFromDeclaredSetup(t, harness);
+  const started = await startedServers();
+  assert.ok(!started.includes(GITHUB_SERVER), "the built-in GitHub server started");
+  assert.deepEqual(started, [DECLARED_SERVER]);
+});
+
+test("CopilotHarness: the built-in GitHub server, which a declared setup keeps out, does start without one", async (t) => {
+  if (!(await signedIn())) return t.skip(SKIP);
+  const { harness, startedServers } = watchedHarness();
+  const session = await openOn(harness, workDir());
+  t.after(() => session.close());
+  const deadline = Date.now() + 30_000;
+  while (!(await startedServers()).includes(GITHUB_SERVER)) {
+    assert.ok(Date.now() < deadline, "it didn't start, so its absence under a declared setup proves nothing");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+});
+
+test("CopilotHarness: a declared Harness setup that keeps built-in MCP servers has Copilot's GitHub one, beside the declared one", async (t) => {
+  if (!(await signedIn())) return t.skip(SKIP);
+  const { harness, startedServers } = watchedHarness();
+  await answersFromDeclaredSetup(t, harness, { builtInMcpServers: true });
+  assert.deepEqual((await startedServers()).sort(), [GITHUB_SERVER, DECLARED_SERVER]);
 });

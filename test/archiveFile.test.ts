@@ -4,28 +4,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import type { ArchiveFileOutcome, EngineFile } from "../src/engine/types.ts";
+import type { ArchiveFileOutcome, HarnessFile } from "../src/harness/types.ts";
 import { runTurn } from "../src/session/turn.ts";
-import { cmd, makeTurnHarness, until, type FakeRelay, type TurnHarness } from "./doubles.ts";
+import { cmd, makeTurnRig, until, type FakeRelay, type TurnRig } from "./doubles.ts";
 
 /**
  * Runs one Turn whose body archives `file` and reports what `archive_file`
- * returned to the Engine. `arrange` sets the fake relay up first, for the
+ * returned to the Harness. `arrange` sets the fake relay up first, for the
  * cases where the relay or S3 misbehaves.
  */
 async function archiveInTurn(
-  file: EngineFile,
+  file: HarnessFile,
   arrange: (relay: FakeRelay) => void = () => {},
-  withHarness: (h: TurnHarness) => void = () => {},
-): Promise<{ h: TurnHarness; outcome: ArchiveFileOutcome }> {
+  withRig: (h: TurnRig) => void = () => {},
+): Promise<{ h: TurnRig; outcome: ArchiveFileOutcome }> {
   let outcome: ArchiveFileOutcome | undefined;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => async (turn) => {
       outcome = await turn.archiveFile(file);
     },
   });
   arrange(h.relay);
-  withHarness(h);
+  withRig(h);
   await runTurn(h.ctx, cmd("archive the build"));
   return { h, outcome: outcome! };
 }
@@ -67,7 +67,7 @@ test("a path relative to the working directory is archived from there", async ()
   const build = withBuild("report.csv", "a,b\n");
   try {
     let outcome: ArchiveFileOutcome | undefined;
-    const h = await makeTurnHarness({
+    const h = await makeTurnRig({
       handlerFor: () => async (turn) => {
         outcome = await turn.archiveFile({ toolUseId: "toolu_file", path: "report.csv" });
       },
@@ -98,7 +98,7 @@ test("the archived_file Event reaches the relay after the archive_file call it b
   }
 });
 
-function archivedEvents(h: TurnHarness) {
+function archivedEvents(h: TurnRig) {
   return h.relay.posted.filter((e) => e.type === "archived_file");
 }
 
@@ -112,7 +112,7 @@ async function assertTurnedAwayBeforeSigning(path: string, reason: RegExp): Prom
   await h.close();
 }
 
-test("a path with no file behind it tells the Engine to check the path", async () => {
+test("a path with no file behind it tells the Harness to check the path", async () => {
   const dir = mkdtempSync(join(tmpdir(), "archive-"));
   try {
     const missing = join(dir, "nope.exe");
@@ -241,7 +241,7 @@ test("interrupting the Turn aborts the upload in progress, and no Event follows"
   const build = withBuild("app.exe", "MZ");
   try {
     let uploadSignal: AbortSignal | undefined;
-    let h: TurnHarness | undefined;
+    let h: TurnRig | undefined;
     const result = await archiveInTurn({ toolUseId: "toolu_file", path: build.path }, (relay) => {
       relay.duringFileUpload = async (_path, signal) => {
         uploadSignal = signal;
@@ -249,7 +249,7 @@ test("interrupting the Turn aborts the upload in progress, and no Event follows"
         await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
         throw signal.reason;
       };
-    }, (harness) => (h = harness));
+    }, (rig) => (h = rig));
 
     assert.equal(uploadSignal?.aborted, true);
     assert.equal(result.outcome.archived, false);
@@ -263,13 +263,13 @@ test("interrupting the Turn aborts the upload in progress, and no Event follows"
 test("an Interrupt landing just as the upload finishes still emits no Event", async () => {
   const build = withBuild("app.exe", "MZ");
   try {
-    let h: TurnHarness | undefined;
+    let h: TurnRig | undefined;
     const result = await archiveInTurn({ toolUseId: "toolu_file", path: build.path }, (relay) => {
       relay.duringFileUpload = async (_path, signal) => {
         h!.ctx.currentTurn!.abortController.abort();
         await until(() => signal.aborted);
       };
-    }, (harness) => (h = harness));
+    }, (rig) => (h = rig));
 
     assert.equal(result.outcome.archived, false);
     assert.deepEqual(archivedEvents(result.h), []);

@@ -132,7 +132,7 @@ test("a relay that rejects the connector credential fails session creation with 
   }
 });
 
-test("session creation sends the configured engine, and omits it when none is configured", async () => {
+test("session creation sends the configured harness, and omits it when none is configured", async () => {
   const realFetch = globalThis.fetch;
   const bodies: Array<Record<string, unknown>> = [];
   try {
@@ -144,11 +144,11 @@ test("session creation sends the configured engine, and omits it when none is co
     }) as typeof fetch;
     const input = { permissionMode: "bypassPermissions", providerType: "copilot", projectDir: "/tmp/project" } as const;
 
-    await RelayClient.create("https://relay.test", "testCred0001", { ...input, engine: "copilot" });
+    await RelayClient.create("https://relay.test", "testCred0001", { ...input, harness: "copilot" });
     await RelayClient.create("https://relay.test", "testCred0001", input);
 
-    assert.equal(bodies[0].engine, "copilot");
-    assert.equal("engine" in bodies[1], false);
+    assert.equal(bodies[0].harness, "copilot");
+    assert.equal("harness" in bodies[1], false);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -268,7 +268,7 @@ async function withRelayAnswering(
 }
 
 test("listSiblings asks with the session secret and returns each sibling's four fields", async () => {
-  const siblings = [{ session_id: "s2", project_dir: "/work/connector", engine: "pi", name: "connector" }];
+  const siblings = [{ session_id: "s2", project_dir: "/work/connector", harness: "pi", name: "connector" }];
   await withRelayAnswering(
     () => new Response(JSON.stringify({ siblings }), { status: 200 }),
     async (client, calls) => {

@@ -43,10 +43,10 @@ export interface TurnClaims {
    * Command, and whatever was active before it is released.
    */
   confirmSteer(): Promise<void>;
-  /** The Steer never reached the Engine. Reported to the phone, not left claimed. */
+  /** The Steer never reached the Harness. Reported to the phone, not left claimed. */
   abandonSteer(): Promise<void>;
   /**
-   * The Engine refused the Steer because the Turn it was aimed at had
+   * The Harness refused the Steer because the Turn it was aimed at had
    * already ended. It is no longer this Turn's, but it stays held `queued`
    * for the caller to hand back and run as a Turn of its own -- nothing the
    * human typed is lost to that race. Synchronous, so nothing can observe
@@ -144,11 +144,11 @@ export class InFlight {
   private cursorSeq: string | undefined;
   private live: TurnClaimsImpl | undefined;
   /**
-   * A Turn the Engine started on its own is running. It holds no Command, so
+   * A Turn the Harness started on its own is running. It holds no Command, so
    * it has no entry and nothing for a restart to report, but it is work the
    * brake can stop, so it counts toward the relay-facing fact all the same.
    */
-  private engineTurnHeld = false;
+  private harnessTurnHeld = false;
   private readonly deps: InFlightDeps;
 
   constructor(deps: InFlightDeps, opts: { cursor?: string } = {}) {
@@ -190,11 +190,11 @@ export class InFlight {
     if (wasIdle) await this.report(true);
   }
 
-  /** A Turn the Engine started on its own began. Reports in-flight true on the transition from holding nothing. */
-  async holdEngineTurn(): Promise<void> {
-    if (this.engineTurnHeld) return;
+  /** A Turn the Harness started on its own began. Reports in-flight true on the transition from holding nothing. */
+  async holdHarnessTurn(): Promise<void> {
+    if (this.harnessTurnHeld) return;
     const wasIdle = !this.busy;
-    this.engineTurnHeld = true;
+    this.harnessTurnHeld = true;
     if (wasIdle) await this.report(true);
   }
 
@@ -202,9 +202,9 @@ export class InFlight {
    * That Turn ended. A Command Steered into it is already held by then, so
    * the relay-facing fact stays true across the seam rather than flickering.
    */
-  async releaseEngineTurn(): Promise<void> {
-    if (!this.engineTurnHeld) return;
-    this.engineTurnHeld = false;
+  async releaseHarnessTurn(): Promise<void> {
+    if (!this.harnessTurnHeld) return;
+    this.harnessTurnHeld = false;
     if (!this.busy) await this.report(false);
   }
 
@@ -328,9 +328,9 @@ export class InFlight {
     await this.report(this.busy);
   }
 
-  /** Whether anything counts as in flight: a held Command, or a Turn the Engine started on its own. */
+  /** Whether anything counts as in flight: a held Command, or a Turn the Harness started on its own. */
   private get busy(): boolean {
-    return this.entries.size > 0 || this.engineTurnHeld;
+    return this.entries.size > 0 || this.harnessTurnHeld;
   }
 
   private mirror(): void {

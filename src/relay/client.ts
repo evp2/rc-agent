@@ -1,6 +1,6 @@
 import { openAsBlob } from "node:fs";
 
-import type { EngineKind } from "../engine/types";
+import type { HarnessKind } from "../harness/types";
 import { hostIdentity } from "../host";
 import type { ProviderConfig } from "../provider";
 import { CONNECTOR_VERSION } from "../version";
@@ -25,11 +25,11 @@ export interface CommandRecord {
   dispatched_from_project_dir?: string;
 }
 
-/** One session this session's Connector credential also created, as the relay lists it for an Engine. */
+/** One session this session's Connector credential also created, as the relay lists it for a Harness. */
 export interface Sibling {
   session_id: string;
   project_dir: string;
-  engine: EngineKind;
+  harness: HarnessKind;
   name: string;
 }
 
@@ -115,7 +115,7 @@ export interface EventInput {
   image_id?: string;
   /** On an `image` event: the Image's MIME type. */
   content_type?: string;
-  /** On an `image` event: what the Engine wants the human to look at, if it said. */
+  /** On an `image` event: what the Harness wants the human to look at, if it said. */
   caption?: string;
   /** On an `archived_file` event: the id the relay minted when it signed the upload. */
   file_id?: string;
@@ -142,8 +142,8 @@ export interface FileUpload {
 export interface CreateSessionInput {
   permissionMode: string;
   providerType: ProviderConfig["type"];
-  /** Absent for connectors that predate the field; the relay infers the Engine from the provider. */
-  engine?: EngineKind;
+  /** Absent for connectors that predate the field; the relay infers the Harness from the provider. */
+  harness?: HarnessKind;
   providerModel?: string;
   providerRegion?: string;
   projectDir: string;
@@ -237,7 +237,7 @@ export class RelayClient {
         body: JSON.stringify({
           permission_mode: input.permissionMode,
           provider_type: input.providerType,
-          engine: input.engine,
+          harness: input.harness,
           provider_model: input.providerModel,
           provider_region: input.providerRegion,
           project_dir: input.projectDir,

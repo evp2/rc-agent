@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { credentialRefusalText, descriptionTooLargeText, forgetUnknownText, indexFullText, memoryTooLargeText } from "../src/engine/memoryTools.ts";
+import { credentialRefusalText, descriptionTooLargeText, forgetUnknownText, indexFullText, memoryTooLargeText } from "../src/harness/memoryTools.ts";
 import { MAX_DESCRIPTION_BYTES, MEMORY_LIMITS } from "../src/memory/limits.ts";
 import { projectScope } from "../src/memory/projectScope.ts";
 import { createMemoryStore } from "../src/memory/store.ts";

@@ -7,23 +7,23 @@ import { after, test } from "node:test";
 
 import { fauxAssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai";
 
-import type { EngineAnswer, EngineEvent } from "../src/engine/types.ts";
-import { answeringByPrompt, callingTools, piEngineOn, startingShell, untilAborted, writePiSettings } from "./piDoubles.ts";
+import type { HarnessAnswer, HarnessEvent } from "../src/harness/types.ts";
+import { answeringByPrompt, callingTools, piHarnessOn, startingShell, untilAborted, writePiSettings } from "./piDoubles.ts";
 
 after(() => writePiSettings({}));
 
-type Event<T extends EngineEvent["type"]> = Extract<EngineEvent, { type: T }>;
+type Event<T extends HarnessEvent["type"]> = Extract<HarnessEvent, { type: T }>;
 
 function openOptions(projectDir: string) {
-  return { projectDir, onQuestion: () => new Promise<EngineAnswer>(() => undefined) };
+  return { projectDir, onQuestion: () => new Promise<HarnessAnswer>(() => undefined) };
 }
 
 async function readUntil(
-  it: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  it: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 8000,
-): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`timed out; read ${JSON.stringify(events)}`)), timeoutMs);
@@ -40,22 +40,22 @@ async function readUntil(
   }
 }
 
-const isTurnEnd = (e: EngineEvent) => e.type === "turn_ended";
-const isSettled = (e: EngineEvent) => e.type === "task_settled";
+const isTurnEnd = (e: HarnessEvent) => e.type === "turn_ended";
+const isSettled = (e: HarnessEvent) => e.type === "task_settled";
 
 async function openSession(responses: FauxResponseStep[]) {
-  const pi = piEngineOn(responses);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn(responses);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   return { session, it: session.events[Symbol.asyncIterator](), pi };
 }
 
-function only<T extends EngineEvent["type"]>(events: EngineEvent[], type: T): Event<T> {
+function only<T extends HarnessEvent["type"]>(events: HarnessEvent[], type: T): Event<T> {
   const found = events.filter((e): e is Event<T> => e.type === type);
   assert.equal(found.length, 1, `exactly one ${type} in ${JSON.stringify(events)}`);
   return found[0];
 }
 
-test("PiEngine: bash_background returns a task id at once, and the task settles completed with its exit status and last output", async () => {
+test("PiHarness: bash_background returns a task id at once, and the task settles completed with its exit status and last output", async () => {
   const { session, it } = await openSession([
     startingShell("echo hello; sleep 0.2; echo goodbye", "call-bg", "say hello"),
     fauxAssistantMessage("started it"),
@@ -90,7 +90,7 @@ test("PiEngine: bash_background returns a task id at once, and the task settles 
   await session.close();
 });
 
-test("PiEngine: a command that exits non-zero settles failed", async () => {
+test("PiHarness: a command that exits non-zero settles failed", async () => {
   const { session, it } = await openSession([
     startingShell("echo boom >&2; exit 3"),
     fauxAssistantMessage("started it"),
@@ -109,7 +109,7 @@ function text(context: { messages: { role: string; content: unknown }[] }): stri
   return JSON.stringify(context.messages.map((m) => m.content));
 }
 
-test("PiEngine: a task finishing while idle is news to the phone before the Engine's own Turn, and the model is handed its result", async () => {
+test("PiHarness: a task finishing while idle is news to the phone before the Harness's own Turn, and the model is handed its result", async () => {
   let seen = "";
   const { session, it } = await openSession([
     startingShell("echo build ok", "call-bg", "build"),
@@ -124,14 +124,14 @@ test("PiEngine: a task finishing while idle is news to the phone before the Engi
   const events = await readUntil(it, isTurnEnd);
   const types = events.map((e) => e.type);
   assert.ok(types.indexOf("task_settled") < types.indexOf("turn_started"), "the settle came with no Turn open");
-  assert.equal(only(events, "turn_started").cause, "engine");
+  assert.equal(only(events, "turn_started").cause, "harness");
   assert.deepEqual(events.filter((e) => e.type === "assistant_text"), [{ type: "assistant_text", text: "the build passed" }]);
   assert.match(seen, /build ok/);
   assert.match(seen, /completed/);
   await session.close();
 });
 
-test("PiEngine: a task finishing during a streaming Turn is delivered to that Turn, not a new one", async () => {
+test("PiHarness: a task finishing during a streaming Turn is delivered to that Turn, not a new one", async () => {
   let seen = "";
   const { session, it } = await openSession([
     startingShell("echo early"),
@@ -156,7 +156,7 @@ test("PiEngine: a task finishing during a streaming Turn is delivered to that Tu
   await session.close();
 });
 
-test("PiEngine: a task Stop ended does not wake the model", async () => {
+test("PiHarness: a task Stop ended does not wake the model", async () => {
   const { session, it, pi } = await openSession([startingShell("sleep 30"), untilAborted, fauxAssistantMessage("woken")]);
   session.send("go");
   await readUntil(it, (e) => e.type === "task_started");
@@ -168,7 +168,7 @@ test("PiEngine: a task Stop ended does not wake the model", async () => {
   await session.close();
 });
 
-test("PiEngine: Kill between Turns settles the shell task stopped without waking the model, and the next Turn sees the note", async () => {
+test("PiHarness: Kill between Turns settles the shell task stopped without waking the model, and the next Turn sees the note", async () => {
   let seen = "";
   const { session, it, pi } = await openSession([
     startingShell("sleep 30", "call-bg", "long build"),
@@ -195,7 +195,7 @@ test("PiEngine: Kill between Turns settles the shell task stopped without waking
   await session.close();
 });
 
-test("PiEngine: Kill of a shell task during a streaming Turn adds no follow-up for it", async () => {
+test("PiHarness: Kill of a shell task during a streaming Turn adds no follow-up for it", async () => {
   const { session, it, pi } = await openSession([
     startingShell("sleep 30"),
     async () => {
@@ -214,7 +214,7 @@ test("PiEngine: Kill of a shell task during a streaming Turn adds no follow-up f
   await session.close();
 });
 
-test("PiEngine: no more than four tasks run at once, and the fifth call is told so", async () => {
+test("PiHarness: no more than four tasks run at once, and the fifth call is told so", async () => {
   const calls = [1, 2, 3, 4, 5].map((n) => ({ name: "bash_background", args: { command: "sleep 30" }, id: `call-${n}` }));
   const model = callingTools(calls);
   const { session, it } = await openSession(model.steps);
@@ -228,7 +228,7 @@ test("PiEngine: no more than four tasks run at once, and the fifth call is told 
   await session.close();
 });
 
-test("PiEngine: a wake due during a manual /compact waits until the compaction is over", async () => {
+test("PiHarness: a wake due during a manual /compact waits until the compaction is over", async () => {
   writePiSettings({ compaction: { enabled: true, reserveTokens: 100, keepRecentTokens: 300 } });
   const later = answeringByPrompt((prompt) =>
     prompt.includes("checkpoint")
@@ -256,12 +256,12 @@ test("PiEngine: a wake due during a manual /compact waits until the compaction i
   assert.ok(compaction.some(isSettled), "the task settled while the compaction ran");
   assert.equal(types.includes("assistant_text"), false, "no wake run executed inside the compaction");
   const wake = await readUntil(it, isTurnEnd);
-  assert.equal(only(wake, "turn_started").cause, "engine");
+  assert.equal(only(wake, "turn_started").cause, "harness");
   assert.deepEqual(wake.filter((e) => e.type === "assistant_text"), [{ type: "assistant_text", text: "the wake reply" }]);
   await session.close();
 });
 
-test("PiEngine: Kill just after the command exited reports its own outcome, not stopped", { skip: process.platform === "win32" }, async () => {
+test("PiHarness: Kill just after the command exited reports its own outcome, not stopped", { skip: process.platform === "win32" }, async () => {
   const marker = join(mkdtempSync(join(tmpdir(), "pi-task-")), "exiting");
   const { session, it } = await openSession([
     startingShell(`sleep 2 & echo x > ${marker}; exit 3`),
@@ -308,21 +308,21 @@ function recordedPid(file: string): number | undefined {
   }
 }
 
-test("PiEngine: closing the session ends the command and reports no settle", { skip: process.platform === "win32" }, async () => {
+test("PiHarness: closing the session ends the command and reports no settle", { skip: process.platform === "win32" }, async () => {
   const pidFile = join(mkdtempSync(join(tmpdir(), "pi-task-")), "pid");
   const { session, it } = await openSession([startingShell(`echo $$ > ${pidFile}; exec sleep 60`), untilAborted]);
   session.send("go");
   await readUntil(it, (e) => e.type === "task_started");
   const pid = await eventually(() => recordedPid(pidFile), "the command to record its pid");
   await session.close();
-  const after: EngineEvent[] = [];
+  const after: HarnessEvent[] = [];
   for await (const event of session.events) after.push(event);
   assert.equal(after.some(isSettled), false, "close emits no settles, so the next start reports the task interrupted");
   await eventually(() => (alive(pid) ? undefined : true), "the command to die");
 });
 
 for (const signal of ["SIGKILL", "SIGTERM"] as const) {
-  test(`PiEngine: a connector ended by ${signal} leaves no command running`, { skip: process.platform === "win32" }, async () => {
+  test(`PiHarness: a connector ended by ${signal} leaves no command running`, { skip: process.platform === "win32" }, async () => {
     const pidFile = join(mkdtempSync(join(tmpdir(), "pi-task-")), "pid");
     const host = spawn(process.execPath, ["--import", "tsx", "test/fixtures/piTaskHost.ts", pidFile], {
       stdio: ["ignore", "pipe", "inherit"],

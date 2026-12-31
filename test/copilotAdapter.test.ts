@@ -6,58 +6,59 @@ import { test } from "node:test";
 
 import type { SessionEvent } from "@github/copilot-sdk";
 
-import { approveEverything, CopilotEngine } from "../src/engine/copilot/adapter.ts";
-import { ARCHIVE_FILE_DESCRIPTION, ARCHIVE_FILE_PATH_DESCRIPTION } from "../src/engine/archiveFileTool.ts";
+import { approveEverything, CopilotHarness } from "../src/harness/copilot/adapter.ts";
+import { ARCHIVE_FILE_DESCRIPTION, ARCHIVE_FILE_PATH_DESCRIPTION } from "../src/harness/archiveFileTool.ts";
 import {
   LIST_SIBLINGS_DESCRIPTION,
   SEND_DISPATCH_DESCRIPTION,
   SEND_DISPATCH_TEXT_DESCRIPTION,
   SEND_DISPATCH_TO_DESCRIPTION,
-} from "../src/engine/dispatchTools.ts";
+} from "../src/harness/dispatchTools.ts";
 import { memoryOptions } from "../src/session/memory.ts";
 import type {
   ArchiveFileOutcome,
-  EngineAnswer,
-  EngineEvent,
-  EngineFile,
-  EngineImage,
-  EngineQuestion,
+  HarnessAnswer,
+  HarnessEvent,
+  HarnessFile,
+  HarnessImage,
+  HarnessQuestion,
   ShowImageOutcome,
-} from "../src/engine/types.ts";
+} from "../src/harness/types.ts";
 import {
   backgroundComplete,
-  engineOn,
+  harnessOn,
   event,
   FakeCopilotRuntime,
   type FakeCopilotSession,
   hangsUntilAborted,
   loadFixture,
+  NOWHERE,
   recordedTasks,
   simpleTurn,
   splitAt,
   type FakeSessionScript,
 } from "./copilotDoubles.ts";
-import { copilotHarness } from "./copilotHarness.ts";
-import { REMEMBER_CALL, runEngineGuaranteeSuite, STARTUP_TEXT } from "./engineGuaranteeSuite.ts";
+import { copilotRig } from "./copilotRig.ts";
+import { REMEMBER_CALL, runHarnessGuaranteeSuite, STARTUP_TEXT } from "./harnessGuaranteeSuite.ts";
 
 function noQuestionsExpected() {
-  return () => new Promise<EngineAnswer>(() => undefined);
+  return () => new Promise<HarnessAnswer>(() => undefined);
 }
 
 function openOptions(overrides: { resume?: string } = {}) {
   return { projectDir: "/tmp/copilot-project", onQuestion: noQuestionsExpected(), ...overrides };
 }
 
-runEngineGuaranteeSuite("CopilotEngine", copilotHarness);
+runHarnessGuaranteeSuite("CopilotHarness", copilotRig);
 
 const TIMED_OUT = Symbol("timed out");
 
 async function collect(
-  iterator: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  iterator: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 2000,
-): Promise<EngineEvent[]> {
-  const collected: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const collected: HarnessEvent[] = [];
   for (;;) {
     const raced = await Promise.race([
       iterator.next(),
@@ -71,7 +72,7 @@ async function collect(
 }
 
 /** Reads until `count` Turns have ended: a Steered Turn and the Steer's own, say. */
-function collectTurns(iterator: AsyncIterator<EngineEvent>, count: number): Promise<EngineEvent[]> {
+function collectTurns(iterator: AsyncIterator<HarnessEvent>, count: number): Promise<HarnessEvent[]> {
   let ended = 0;
   return collect(iterator, (e) => e.type === "turn_ended" && ++ended === count);
 }
@@ -85,16 +86,16 @@ async function until(condition: () => boolean, timeoutMs = 2000): Promise<void> 
   }
 }
 
-function only<T extends EngineEvent["type"]>(events: EngineEvent[], type: T): Extract<EngineEvent, { type: T }>[] {
-  return events.filter((e) => e.type === type) as Extract<EngineEvent, { type: T }>[];
+function only<T extends HarnessEvent["type"]>(events: HarnessEvent[], type: T): Extract<HarnessEvent, { type: T }>[] {
+  return events.filter((e) => e.type === type) as Extract<HarnessEvent, { type: T }>[];
 }
 
 // --- Translation tests: recorded Copilot sessions -> neutral events --------
 
-test("CopilotEngine: a recorded plain Turn reports its text, its model, and token Usage with no dollars", async () => {
+test("CopilotHarness: a recorded plain Turn reports its text, its model, and token Usage with no dollars", async () => {
   const recording = loadFixture("resume-phase1-generated");
   const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(recording) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("Remember this codeword for later: GENERATED-ZEBRA-42. Reply with just OK.");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -117,10 +118,10 @@ test("CopilotEngine: a recorded plain Turn reports its text, its model, and toke
   await session.close();
 });
 
-test("CopilotEngine: a recorded resumed Conversation is announced as resumed, and its Turn remembers", async () => {
+test("CopilotHarness: a recorded resumed Conversation is announced as resumed, and its Turn remembers", async () => {
   const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(loadFixture("resume-phase2-generated")) });
   runtime.known.add("041d5325-81bc-49df-8716-ce43cb96e856");
-  const session = await engineOn(runtime).open(openOptions({ resume: "041d5325-81bc-49df-8716-ce43cb96e856" }));
+  const session = await harnessOn(runtime).open(openOptions({ resume: "041d5325-81bc-49df-8716-ce43cb96e856" }));
   const it = session.events[Symbol.asyncIterator]();
   session.send("What codeword did I ask you to remember? Reply with just the codeword.");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -132,10 +133,10 @@ test("CopilotEngine: a recorded resumed Conversation is announced as resumed, an
   await session.close();
 });
 
-test("CopilotEngine: a recorded Turn's tool calls and results stream in order", async () => {
+test("CopilotHarness: a recorded Turn's tool calls and results stream in order", async () => {
   const [beforeStop] = splitAt(loadFixture("background-abort"), (e) => e.type === "abort");
   const runtime = new FakeCopilotRuntime({ onSend: (s) => s.emit(beforeStop) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached sleep, then a foreground one");
   const events = await collect(it, (e) => e.type === "tool_use" && e.toolUseId === "call_427xXbfOgqrkdTLkCgSXSPIt");
@@ -159,7 +160,7 @@ test("CopilotEngine: a recorded Turn's tool calls and results stream in order", 
   await session.close();
 });
 
-test("CopilotEngine: Stop ends the recorded Turn and cancels the detached shell that would survive it", async () => {
+test("CopilotHarness: Stop ends the recorded Turn and cancels the detached shell that would survive it", async () => {
   const [beforeStop, afterStop] = splitAt(loadFixture("background-abort"), (e) => e.type === "abort");
   const [stopEvents] = splitAt(afterStop, (e) => e.type === "session.idle");
   const runtime = new FakeCopilotRuntime({
@@ -174,7 +175,7 @@ test("CopilotEngine: Stop ends the recorded Turn and cancels the detached shell 
     },
     onAbort: (s) => s.emit(stopEvents),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached sleep, then a foreground one");
   // The task list is read after the recorded events, so the task is reported
@@ -203,7 +204,7 @@ test("CopilotEngine: Stop ends the recorded Turn and cancels the detached shell 
   await session.close();
 });
 
-test("CopilotEngine: a detached shell a Stop killed doesn't wake the agent back into the stopped work", async () => {
+test("CopilotHarness: a detached shell a Stop killed doesn't wake the agent back into the stopped work", async () => {
   // Copilot reports the killed shell as completed a few seconds later, and
   // the agent goes back to work on its own -- in the recording, re-running
   // the foreground command the human had just stopped.
@@ -220,7 +221,7 @@ test("CopilotEngine: a detached shell a Stop killed doesn't wake the agent back 
     onAbort: (s) =>
       s.emit(s.aborts === 1 ? stopEvents : [event("abort", { reason: "user_initiated" }), event("assistant.idle", { aborted: true })]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached sleep, then a foreground one");
   await collect(it, (e) => e.type === "task_started");
@@ -241,16 +242,16 @@ test("CopilotEngine: a detached shell a Stop killed doesn't wake the agent back 
   await session.close();
 });
 
-test("CopilotEngine: a Turn the agent starts with no message of ours is an Engine-started Turn", async () => {
+test("CopilotHarness: a Turn the agent starts with no message of ours is a Harness-started Turn", async () => {
   // The recorded wake-up: the detached shell finished after the Stop, and the
   // agent went back to work on its own.
   const [, wakeUp] = splitAt(loadFixture("background-abort"), (e) => e.type === "system.notification");
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.emit(wakeUp);
   const events = await collect(it, (e) => e.type === "tool_use");
-  assert.deepEqual(only(events, "turn_started"), [{ type: "turn_started", cause: "engine" }]);
+  assert.deepEqual(only(events, "turn_started"), [{ type: "turn_started", cause: "harness" }]);
   await session.close();
 });
 
@@ -258,7 +259,7 @@ test("CopilotEngine: a Turn the agent starts with no message of ours is an Engin
 
 const DETACHED_CALL = "call_NdeTKQ2OBEAmaem5iVTHMfmR";
 
-test("CopilotEngine: a recorded detached shell is a Background task anchored to the tool call that started it", async () => {
+test("CopilotHarness: a recorded detached shell is a Background task anchored to the tool call that started it", async () => {
   const { turn } = backgroundComplete();
   const runtime = new FakeCopilotRuntime({
     onSend: (s) => {
@@ -266,7 +267,7 @@ test("CopilotEngine: a recorded detached shell is a Background task anchored to 
       s.emit(turn);
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached shell and a foreground one");
   // The list is read once the recorded events have all been delivered.
@@ -286,7 +287,7 @@ test("CopilotEngine: a recorded detached shell is a Background task anchored to 
   await session.close();
 });
 
-test("CopilotEngine: a detached shell finishing on its own settles as completed, then wakes the agent into an Engine-started Turn", async () => {
+test("CopilotHarness: a detached shell finishing on its own settles as completed, then wakes the agent into a Harness-started Turn", async () => {
   const { turn, wakeUp } = backgroundComplete();
   const runtime = new FakeCopilotRuntime({
     onSend: (s) => {
@@ -294,7 +295,7 @@ test("CopilotEngine: a detached shell finishing on its own settles as completed,
       s.emit(turn);
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached shell and a foreground one");
   await collect(it, (e) => e.type === "turn_ended");
@@ -308,14 +309,14 @@ test("CopilotEngine: a detached shell finishing on its own settles as completed,
     { type: "task_settled", taskId: "0", toolUseId: DETACHED_CALL, status: "completed", ambient: false },
   ]);
   assert.deepEqual(only(events, "tasks_changed").at(-1), { type: "tasks_changed", tasks: [] });
-  assert.deepEqual(only(events, "turn_started"), [{ type: "turn_started", cause: "engine" }]);
+  assert.deepEqual(only(events, "turn_started"), [{ type: "turn_started", cause: "harness" }]);
   assert.deepEqual(only(events, "assistant_text").map((e) => e.text), ["Done."]);
   assert.equal(only(events, "turn_ended")[0].outcome, "success");
   assert.equal(runtime.session.aborts, 0, "a shell that finished on its own wakes the agent for real");
   await session.close();
 });
 
-test("CopilotEngine: Kill ends one detached shell mid-Turn; its card shows stopped and the Turn keeps running", async () => {
+test("CopilotHarness: Kill ends one detached shell mid-Turn; its card shows stopped and the Turn keeps running", async () => {
   const runtime = new FakeCopilotRuntime({
     ...hangsUntilAborted,
     onSend: (s, p, i) => {
@@ -327,7 +328,7 @@ test("CopilotEngine: Kill ends one detached shell mid-Turn; its card shows stopp
       s.emit([event("session.background_tasks_changed", {})]);
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start two background shells");
   await collect(it, (e) => e.type === "tasks_changed");
@@ -352,7 +353,7 @@ test("CopilotEngine: Kill ends one detached shell mid-Turn; its card shows stopp
   await session.close();
 });
 
-test("CopilotEngine: a detached shell Kill ended between Turns doesn't wake the agent back up", async () => {
+test("CopilotHarness: a detached shell Kill ended between Turns doesn't wake the agent back up", async () => {
   // The runtime ends a detached shell it can't cancel by signalling it, and
   // then reports it completed, which would wake the agent.
   const { turn, wakeUp } = backgroundComplete();
@@ -364,7 +365,7 @@ test("CopilotEngine: a detached shell Kill ended between Turns doesn't wake the 
     },
     onAbort: (s) => s.emit([event("abort", { reason: "user_initiated" }), event("assistant.idle", { aborted: true })]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("start a detached shell and a foreground one");
   await collect(it, (e) => e.type === "turn_ended");
@@ -384,9 +385,9 @@ test("CopilotEngine: a detached shell Kill ended between Turns doesn't wake the 
   await session.close();
 });
 
-test("CopilotEngine: a Background task that drops out of Copilot's list settles rather than spinning forever", async () => {
+test("CopilotHarness: a Background task that drops out of Copilot's list settles rather than spinning forever", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.tasks = [{ id: "bg-1", type: "shell", status: "running", attachmentMode: "detached", description: "dev server" }];
   runtime.session.emit([event("session.background_tasks_changed", {})]);
@@ -400,9 +401,9 @@ test("CopilotEngine: a Background task that drops out of Copilot's list settles 
   await session.close();
 });
 
-test("CopilotEngine: a background agent settles with the status Copilot's completion notice gives it", async () => {
+test("CopilotHarness: a background agent settles with the status Copilot's completion notice gives it", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.tasks = [
     { id: "agent-1", type: "agent", status: "running", executionMode: "background", toolCallId: "call-agent", description: "explore the repo" },
@@ -420,11 +421,40 @@ test("CopilotEngine: a background agent settles with the status Copilot's comple
   await session.close();
 });
 
-test("CopilotEngine: a background agent Copilot lists as idle has finished, and settles as completed", async () => {
+test("CopilotHarness: a Turn waits for the subagent it runs, whose own messages and tool calls are not the Turn's", async () => {
+  const ofAgent = (type: string, data: Record<string, unknown> = {}) => ({ ...event(type, data), agentId: "agent-1" }) as SessionEvent;
+  const [prompt, ...rest] = simpleTurn("all done");
+  const runtime = new FakeCopilotRuntime({
+    onSend: (s) =>
+      s.emit([
+        prompt,
+        event("tool.execution_start", { toolCallId: "call-task", toolName: "task", arguments: { mode: "sync" } }),
+        ofAgent("user.message", { content: "DELEGATED", delivery: "idle", source: "agent-1" }),
+        ofAgent("assistant.turn_start", { turnId: "0" }),
+        ofAgent("tool.execution_start", { toolCallId: "call-inner", toolName: "view", arguments: {} }),
+        ofAgent("tool.execution_complete", { toolCallId: "call-inner", success: true, result: { content: "x" } }),
+        ofAgent("assistant.message", { messageId: "m0", content: "inner", toolRequests: [] }),
+        ofAgent("assistant.idle"),
+        event("tool.execution_complete", { toolCallId: "call-task", success: true, result: { content: "inner" } }),
+        ...rest,
+      ]),
+  });
+  const session = await harnessOn(runtime).open(openOptions());
+  const it = session.events[Symbol.asyncIterator]();
+  session.send("delegate");
+  const events = await collect(it, (e) => e.type === "turn_ended");
+  assert.deepEqual(only(events, "turn_started").map((e) => e.cause), ["command"]);
+  assert.deepEqual(only(events, "tool_use").map((e) => e.toolUseId), ["call-task"]);
+  assert.deepEqual(only(events, "tool_result").map((e) => e.toolUseId), ["call-task"]);
+  assert.deepEqual(only(events, "assistant_text").map((e) => e.text), ["all done"]);
+  await session.close();
+});
+
+test("CopilotHarness: a background agent Copilot lists as idle has finished, and settles as completed", async () => {
   // Copilot keeps a finished agent listed as idle, open to follow-up
   // messages, and never goes on to list it completed (measured on CLI 1.0.88).
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   const agent = { id: "agent-1", type: "agent", executionMode: "background", toolCallId: "call-agent", description: "say hello" } as const;
   runtime.session.tasks = [{ ...agent, status: "running" }];
@@ -439,11 +469,11 @@ test("CopilotEngine: a background agent Copilot lists as idle has finished, and 
   await session.close();
 });
 
-test("CopilotEngine: a finished background agent a follow-up message wakes is running again, then settles again", async () => {
+test("CopilotHarness: a finished background agent a follow-up message wakes is running again, then settles again", async () => {
   // Copilot's write_agent takes an idle agent back to running, under the same
   // id, and it goes idle again once it has answered (measured on CLI 1.0.88).
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   const agent = { id: "agent-1", type: "agent", executionMode: "background", toolCallId: "call-agent", description: "say hello" } as const;
   for (const status of ["running", "idle"] as const) {
@@ -466,11 +496,11 @@ test("CopilotEngine: a finished background agent a follow-up message wakes is ru
   await session.close();
 });
 
-test("CopilotEngine: a schedule Copilot creates is a Background task, named for the prompt it fires", async () => {
+test("CopilotHarness: a schedule Copilot creates is a Background task, named for the prompt it fires", async () => {
   // Measured on CLI 1.0.88: `/every` and `/after`, and the agent's own
   // manage_schedule, each announce the schedule they register.
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.emit([
     event("session.schedule_created", { id: 1, intervalMs: 60000, prompt: "probe the host", recurring: true, origin: "user" }),
@@ -484,9 +514,9 @@ test("CopilotEngine: a schedule Copilot creates is a Background task, named for 
   await session.close();
 });
 
-test("CopilotEngine: Kill on a schedule removes it from Copilot, so it fires no more, and its card shows stopped", async () => {
+test("CopilotHarness: Kill on a schedule removes it from Copilot, so it fires no more, and its card shows stopped", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.emit([
     event("session.schedule_created", { id: 1, intervalMs: 60000, prompt: "probe the host", recurring: true, origin: "user" }),
@@ -503,10 +533,10 @@ test("CopilotEngine: Kill on a schedule removes it from Copilot, so it fires no 
   await session.close();
 });
 
-test("CopilotEngine: a one-shot schedule that has fired settles as completed", async () => {
+test("CopilotHarness: a one-shot schedule that has fired settles as completed", async () => {
   // Measured on CLI 1.0.88: an `/after` schedule is cancelled once it fires.
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.emit([
     event("session.schedule_created", { id: 2, intervalMs: 10000, prompt: "check once", recurring: false, origin: "user" }),
@@ -524,9 +554,9 @@ test("CopilotEngine: a one-shot schedule that has fired settles as completed", a
   await session.close();
 });
 
-test("CopilotEngine: Stop removes every schedule from Copilot, as it ends every other Background task", async () => {
+test("CopilotHarness: Stop removes every schedule from Copilot, as it ends every other Background task", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.schedules = [1];
   runtime.session.emit([
@@ -542,21 +572,21 @@ test("CopilotEngine: Stop removes every schedule from Copilot, as it ends every 
   await session.close();
 });
 
-test("CopilotEngine: closing removes every schedule from Copilot, even one registered before the connector opened", async () => {
+test("CopilotHarness: closing removes every schedule from Copilot, even one registered before the connector opened", async () => {
   // Copilot keeps schedules across a resume; left in place, one would go on
   // firing after the restart had reported it interrupted.
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   runtime.session.schedules = [3];
   await session.close();
   assert.deepEqual(runtime.session.schedulesStopped, [3]);
 });
 
-test("CopilotEngine: closing ends the Background tasks still running, and reports none of them settled", async () => {
+test("CopilotHarness: closing ends the Background tasks still running, and reports none of them settled", async () => {
   // They would outlive the connector; left unsettled, the next start reports
   // them interrupted by the restart.
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   runtime.session.tasks = [
     { id: "bg-1", type: "shell", status: "running", attachmentMode: "detached", description: "dev server" },
@@ -567,12 +597,12 @@ test("CopilotEngine: closing ends the Background tasks still running, and report
 
   await session.close();
   assert.deepEqual(runtime.session.cancelled, ["bg-1"]);
-  const rest: EngineEvent[] = [];
+  const rest: HarnessEvent[] = [];
   for (let next = await it.next(); !next.done; next = await it.next()) rest.push(next.value);
   assert.deepEqual(only(rest, "task_settled"), []);
 });
 
-test("CopilotEngine: a Command sent mid-Turn waits in the adapter and goes to Copilot once the Turn ends", async () => {
+test("CopilotHarness: a Command sent mid-Turn waits in the adapter and goes to Copilot once the Turn ends", async () => {
   let finishFirst: (() => void) | undefined;
   const runtime = new FakeCopilotRuntime({
     onSend: (s, _p, i) => {
@@ -585,7 +615,7 @@ test("CopilotEngine: a Command sent mid-Turn waits in the adapter and goes to Co
       }
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "assistant_text");
@@ -601,7 +631,7 @@ test("CopilotEngine: a Command sent mid-Turn waits in the adapter and goes to Co
   await session.close();
 });
 
-test("CopilotEngine: Copilot's own messages and failures mid-Turn end it as an error", async () => {
+test("CopilotHarness: Copilot's own messages and failures mid-Turn end it as an error", async () => {
   const runtime = new FakeCopilotRuntime({
     onSend: (s) =>
       s.emit([
@@ -611,7 +641,7 @@ test("CopilotEngine: Copilot's own messages and failures mid-Turn end it as an e
         event("assistant.idle", {}),
       ]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   const [ended] = only(await collect(it, (e) => e.type === "turn_ended"), "turn_ended");
@@ -620,11 +650,11 @@ test("CopilotEngine: Copilot's own messages and failures mid-Turn end it as an e
   await session.close();
 });
 
-test("CopilotEngine: the runtime dying mid-Turn ends the Turn as an error, and later Commands fail rather than hang", async () => {
+test("CopilotHarness: the runtime dying mid-Turn ends the Turn as an error, and later Commands fail rather than hang", async () => {
   const runtime = new FakeCopilotRuntime({
     onSend: (s) => s.emit([event("user.message", { content: "go", delivery: "idle" }), event("assistant.turn_start", {})]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "turn_started");
@@ -639,9 +669,9 @@ test("CopilotEngine: the runtime dying mid-Turn ends the Turn as an error, and l
   await session.close();
 });
 
-test("CopilotEngine: a send Copilot refuses is reported against that Command", async () => {
+test("CopilotHarness: a send Copilot refuses is reported against that Command", async () => {
   const runtime = new FakeCopilotRuntime({ sendError: new Error("Session not ready") });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -655,7 +685,7 @@ test("CopilotEngine: a send Copilot refuses is reported against that Command", a
 const STEP_2 = "call_GVmyNhd7L2AP4PNlcB5uTADb";
 const STEER = "Stop the remaining steps. Reply with just the word PINEAPPLE.";
 
-test("CopilotEngine: a recorded Steer lets the running tool call finish, then cuts the Turn there and runs the Steer next", async () => {
+test("CopilotHarness: a recorded Steer lets the running tool call finish, then cuts the Turn there and runs the Steer next", async () => {
   // Five steps, one tool call each; the Steer lands while step 2 runs.
   const recording = loadFixture("steer-D-start");
   const step2Starts = recording.findIndex((e) => e.type === "tool.execution_start" && (e.data as { toolCallId: string }).toolCallId === STEP_2);
@@ -665,7 +695,7 @@ test("CopilotEngine: a recorded Steer lets the running tool call finish, then cu
     onSend: (s, _p, i) => i === 0 && s.emit(recording.slice(0, step2Starts + 1)),
     onInterrupt: (s) => s.emit(recording.slice(step2Done + 1)),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("Run five steps.");
   await collect(it, (e) => e.type === "tool_use" && e.toolUseId === STEP_2);
@@ -694,11 +724,11 @@ test("CopilotEngine: a recorded Steer lets the running tool call finish, then cu
   await session.close();
 });
 
-test("CopilotEngine: a Steer with no tool call running cuts the Turn at once", async () => {
+test("CopilotHarness: a Steer with no tool call running cuts the Turn at once", async () => {
   const runtime = new FakeCopilotRuntime({
     onSend: (s, p, i) => i === 0 && hangsUntilAborted.onSend!(s, p, i),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -707,7 +737,7 @@ test("CopilotEngine: a Steer with no tool call running cuts the Turn at once", a
   await session.close();
 });
 
-test("CopilotEngine: a Steer that lands as the Turn finishes on its own still runs next, as the Steer's Turn", async () => {
+test("CopilotHarness: a Steer that lands as the Turn finishes on its own still runs next, as the Steer's Turn", async () => {
   let finish: (() => void) | undefined;
   const runtime = new FakeCopilotRuntime({
     onSend: (s, _p, i) => {
@@ -725,7 +755,7 @@ test("CopilotEngine: a Steer that lands as the Turn finishes on its own still ru
     // Too late: the Turn had already finished.
     onInterrupt: () => false,
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -741,7 +771,7 @@ test("CopilotEngine: a Steer that lands as the Turn finishes on its own still ru
   await session.close();
 });
 
-test("CopilotEngine: Stop while a Steer waits for the running tool call ends the Turn, and the Steer with it", async () => {
+test("CopilotHarness: Stop while a Steer waits for the running tool call ends the Turn, and the Steer with it", async () => {
   const recording = loadFixture("steer-D-start");
   const step2Starts = recording.findIndex((e) => e.type === "tool.execution_start" && (e.data as { toolCallId: string }).toolCallId === STEP_2);
   const runtime = new FakeCopilotRuntime({
@@ -749,7 +779,7 @@ test("CopilotEngine: Stop while a Steer waits for the running tool call ends the
     onAbort: (s) =>
       s.emit([event("abort", { reason: "user_initiated" }), event("assistant.idle", { aborted: true })]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("Run five steps.");
   await collect(it, (e) => e.type === "tool_use" && e.toolUseId === STEP_2);
@@ -785,14 +815,14 @@ function droppedSteerRuntime(onInterrupt: FakeSessionScript["onInterrupt"]) {
   });
 }
 
-test("CopilotEngine: a Steer Copilot drops from its queue runs as the Steer's own Turn, and later Commands still run", async () => {
+test("CopilotHarness: a Steer Copilot drops from its queue runs as the Steer's own Turn, and later Commands still run", async () => {
   // Copilot runs a queued prompt straight after the Turn ends, with no idle
   // in between (measured); an idle with the Steer still queued means Copilot
   // dropped it.
   const runtime = droppedSteerRuntime((s) => {
     s.emit([event("abort", { reason: "user_abort" }), event("assistant.idle", { aborted: true })]);
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -809,7 +839,7 @@ test("CopilotEngine: a Steer Copilot drops from its queue runs as the Steer's ow
   await session.close();
 });
 
-test("CopilotEngine: a Steer Copilot drops twice is reported as never run, and later Commands still run", async () => {
+test("CopilotHarness: a Steer Copilot drops twice is reported as never run, and later Commands still run", async () => {
   const runtime = new FakeCopilotRuntime({
     onSend: (s, p, i) => {
       if (i === 0) return hangsUntilAborted.onSend!(s, p, i);
@@ -824,7 +854,7 @@ test("CopilotEngine: a Steer Copilot drops twice is reported as never run, and l
       s.emit([event("abort", { reason: "user_abort" }), event("assistant.idle", { aborted: true })]);
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -840,7 +870,7 @@ test("CopilotEngine: a Steer Copilot drops twice is reported as never run, and l
   await session.close();
 });
 
-test("CopilotEngine: a Steer whose cut Copilot refuses, and that the Turn then ends without running, still runs", async () => {
+test("CopilotHarness: a Steer whose cut Copilot refuses, and that the Turn then ends without running, still runs", async () => {
   const runtime = droppedSteerRuntime((s) => {
     s.emit([
       event("assistant.message", { messageId: "m2", content: "finished anyway", toolRequests: [] }),
@@ -848,7 +878,7 @@ test("CopilotEngine: a Steer whose cut Copilot refuses, and that the Turn then e
     ]);
     throw new Error("interrupt failed");
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -864,9 +894,9 @@ test("CopilotEngine: a Steer whose cut Copilot refuses, and that the Turn then e
   await session.close();
 });
 
-test("CopilotEngine: a Steer is refused with no Turn running, or with one already on its way", async () => {
+test("CopilotHarness: a Steer is refused with no Turn running, or with one already on its way", async () => {
   const runtime = new FakeCopilotRuntime({ onSend: (s, p, i) => i === 0 && hangsUntilAborted.onSend!(s, p, i) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   assert.throws(() => session.steer("too early"));
   session.send("go");
@@ -887,7 +917,7 @@ function recordedRequest(recording: SessionEvent[]) {
   return { question, choices, allowFreeform };
 }
 
-test("CopilotEngine: a recorded question is put to the human as a one-question Question, and the answer resolves the Turn", async () => {
+test("CopilotHarness: a recorded question is put to the human as a one-question Question, and the answer resolves the Turn", async () => {
   const recording = loadFixture("question-hold-600s");
   const [asking, answered] = splitAt(recording, (e) => e.type === "user_input.completed");
   let handed: unknown;
@@ -902,8 +932,8 @@ test("CopilotEngine: a recorded question is put to the human as a one-question Q
       });
     },
   });
-  const asked: { question: EngineQuestion; signal: AbortSignal }[] = [];
-  const session = await engineOn(runtime).open({
+  const asked: { question: HarnessQuestion; signal: AbortSignal }[] = [];
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: async (question, signal) => {
       asked.push({ question, signal });
@@ -941,7 +971,7 @@ function askUserStarts(calls: [id: string, question: string][]): SessionEvent[] 
   );
 }
 
-test("CopilotEngine: questions asked in parallel are each keyed to their own call", async () => {
+test("CopilotHarness: questions asked in parallel are each keyed to their own call", async () => {
   // Measured: both calls start before Copilot asks either question, and the
   // question handler is told nothing of which call it serves.
   const runtime = new FakeCopilotRuntime({
@@ -957,10 +987,10 @@ test("CopilotEngine: questions asked in parallel are each keyed to their own cal
       });
     },
   });
-  const asked: EngineQuestion[] = [];
-  const session = await engineOn(runtime).open({
+  const asked: HarnessQuestion[] = [];
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
-    onQuestion: (question) => (asked.push(question), new Promise<EngineAnswer>(() => undefined)),
+    onQuestion: (question) => (asked.push(question), new Promise<HarnessAnswer>(() => undefined)),
   });
   session.send("ask me two things");
   await until(() => asked.length === 2);
@@ -971,7 +1001,7 @@ test("CopilotEngine: questions asked in parallel are each keyed to their own cal
   await session.close();
 });
 
-test("CopilotEngine: a question with no call of its own isn't keyed to an earlier question's call", async () => {
+test("CopilotHarness: a question with no call of its own isn't keyed to an earlier question's call", async () => {
   let turn = 0;
   const runtime = new FakeCopilotRuntime({
     onSend: (s) => {
@@ -990,8 +1020,8 @@ test("CopilotEngine: a question with no call of its own isn't keyed to an earlie
       });
     },
   });
-  const asked: EngineQuestion[] = [];
-  const session = await engineOn(runtime).open({
+  const asked: HarnessQuestion[] = [];
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: async (question) => (asked.push(question), { answers: { [question.questions[0].question]: "A" } }),
   });
@@ -1005,7 +1035,7 @@ test("CopilotEngine: a question with no call of its own isn't keyed to an earlie
   await session.close();
 });
 
-test("CopilotEngine: an answer typed instead of picked goes back to Copilot as freeform", async () => {
+test("CopilotHarness: an answer typed instead of picked goes back to Copilot as freeform", async () => {
   const recording = loadFixture("question-hold-600s");
   const [asking] = splitAt(recording, (e) => e.type === "user_input.completed");
   let handed: unknown;
@@ -1017,7 +1047,7 @@ test("CopilotEngine: an answer typed instead of picked goes back to Copilot as f
       });
     },
   });
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: async () => ({ answers: {}, response: "green, actually" }),
   });
@@ -1027,7 +1057,7 @@ test("CopilotEngine: an answer typed instead of picked goes back to Copilot as f
   await session.close();
 });
 
-test("CopilotEngine: Stop with a Question pending ends the Turn, withdraws the Question, and nothing stale follows", async () => {
+test("CopilotHarness: Stop with a Question pending ends the Turn, withdraws the Question, and nothing stale follows", async () => {
   const recording = loadFixture("question-abort");
   const [asking, afterStop] = splitAt(recording, (e) => e.type === "abort");
   const [stopEvents, nextTurn] = splitAt(afterStop, (e) => e.type === "session.auto_mode_resolved");
@@ -1046,11 +1076,11 @@ test("CopilotEngine: Stop with a Question pending ends the Turn, withdraws the Q
     onAbort: (s) => s.emit(stopEvents),
   });
   let signal: AbortSignal | undefined;
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: (_q, sig) => {
       signal = sig;
-      return new Promise<EngineAnswer>((_resolve, reject) => sig.addEventListener("abort", () => reject(new Error("turn stopped"))));
+      return new Promise<HarnessAnswer>((_resolve, reject) => sig.addEventListener("abort", () => reject(new Error("turn stopped"))));
     },
   });
   const it = session.events[Symbol.asyncIterator]();
@@ -1071,7 +1101,7 @@ test("CopilotEngine: Stop with a Question pending ends the Turn, withdraws the Q
   runtime.session.emit([
     event("tool.execution_complete", { toolCallId: "call_UkcLnAZZGL9Zdao4nF3OvMyr", success: false, error: { message: "aborted" } }),
   ]);
-  const late: EngineEvent[] = [];
+  const late: HarnessEvent[] = [];
   const reading = (async () => {
     for (;;) {
       const n = await it.next();
@@ -1122,8 +1152,8 @@ class MenuRuntime extends FakeCopilotRuntime {
   }
 }
 
-test("CopilotEngine: the menu lists the project's and personal Copilot Skills and the Local commands, split by where they come from", async () => {
-  const session = await engineOn(new MenuRuntime()).open(openOptions());
+test("CopilotHarness: the menu lists the project's and personal Copilot Skills and the Local commands, split by where they come from", async () => {
+  const session = await harnessOn(new MenuRuntime()).open(openOptions());
   const [menu] = only(await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "menu"), "menu");
   assert.deepEqual(menu.skills, [
     { name: "ghskill", description: "A skill in .github/skills.", argumentHint: "" },
@@ -1141,9 +1171,9 @@ test("CopilotEngine: the menu lists the project's and personal Copilot Skills an
   await session.close();
 });
 
-test("CopilotEngine: a /clear Copilot lists as its own built-in replaces the connector's on the menu", async () => {
+test("CopilotHarness: a /clear Copilot lists as its own built-in replaces the connector's on the menu", async () => {
   const runtime = new MenuRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   await collect(it, (e) => e.type === "menu");
   runtime.session.commands.unshift({ name: "clear", aliases: ["new"], description: "Clear the conversation", kind: "builtin" });
@@ -1156,9 +1186,9 @@ test("CopilotEngine: a /clear Copilot lists as its own built-in replaces the con
   await session.close();
 });
 
-test("CopilotEngine: the menu refreshes when Copilot's Skills or commands change", async () => {
+test("CopilotHarness: the menu refreshes when Copilot's Skills or commands change", async () => {
   const runtime = new MenuRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   await collect(it, (e) => e.type === "menu");
 
@@ -1181,7 +1211,7 @@ function commandRuntime(script: FakeSessionScript): MenuRuntime {
   return new MenuRuntime(script);
 }
 
-test("CopilotEngine: /compact runs through Copilot's command call, as an ordinary Turn with no overflow notice", async () => {
+test("CopilotHarness: /compact runs through Copilot's command call, as an ordinary Turn with no overflow notice", async () => {
   // What `/compact` did on CLI 1.0.88: compaction events while the call ran,
   // a fresh context reading, then a line of text as the call's result.
   const runtime = commandRuntime({
@@ -1195,7 +1225,7 @@ test("CopilotEngine: /compact runs through Copilot's command call, as an ordinar
       return { kind: "text", text: "Compacted conversation history and removed 1 message and 3,994 tokens." };
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   await collect(it, (e) => e.type === "menu");
   session.send("/compact");
@@ -1216,7 +1246,7 @@ test("CopilotEngine: /compact runs through Copilot's command call, as an ordinar
   await session.close();
 });
 
-test("CopilotEngine: /compact still runs as a Local command when the command list couldn't be read at open", async () => {
+test("CopilotHarness: /compact still runs as a Local command when the command list couldn't be read at open", async () => {
   class FailingReadRuntime extends MenuRuntime {
     override async createSession(options: Parameters<FakeCopilotRuntime["createSession"]>[0]) {
       const s = await super.createSession(options);
@@ -1225,7 +1255,7 @@ test("CopilotEngine: /compact still runs as a Local command when the command lis
     }
   }
   const runtime = new FailingReadRuntime({ onInvoke: async () => ({ kind: "text", text: "Compacted." }) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/compact");
   await collect(it, (e) => e.type === "turn_ended");
@@ -1234,10 +1264,10 @@ test("CopilotEngine: /compact still runs as a Local command when the command lis
   await session.close();
 });
 
-test("CopilotEngine: a Local command's text output becomes a status line", async () => {
+test("CopilotHarness: a Local command's text output becomes a status line", async () => {
   const usage = "Session Usage\n\nChanges: +0 -0\nRequests: 1 AI Units (6s)\nTokens: input 9.2k, output 5, cached 1.2k";
   const runtime = commandRuntime({ onInvoke: async () => ({ kind: "text", text: usage }) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/usage");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -1250,11 +1280,11 @@ test("CopilotEngine: a Local command's text output becomes a status line", async
   await session.close();
 });
 
-test("CopilotEngine: /clear runs the connector's own command and says the Conversation was cleared", async () => {
+test("CopilotHarness: /clear runs the connector's own command and says the Conversation was cleared", async () => {
   // Copilot runs the connector's handler inside the command call, which
   // returns once the rewind is done, with no message of its own.
   const runtime = commandRuntime({ onInvoke: async () => ({ kind: "completed" }) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   await collect(it, (e) => e.type === "menu");
   session.send("/clear");
@@ -1269,13 +1299,13 @@ test("CopilotEngine: /clear runs the connector's own command and says the Conver
   await session.close();
 });
 
-test("CopilotEngine: a /clear Copilot couldn't carry out ends its Turn with the reason, and says nothing was cleared", async () => {
+test("CopilotHarness: a /clear Copilot couldn't carry out ends its Turn with the reason, and says nothing was cleared", async () => {
   const runtime = commandRuntime({
     onInvoke: async () => {
       throw new Error("Request session.commands.invoke failed with message: Command /clear failed: session-busy");
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   await collect(it, (e) => e.type === "menu");
   session.send("/clear");
@@ -1297,12 +1327,12 @@ const MODELS = [
   { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", enabled: false, multiplier: 1, efforts: ["low", "high"] },
 ];
 
-/** An Engine on a runtime that lists {@link MODELS}, its session on `model`, answering each Question with what `pick` gives it. */
-async function pickerSession(pick: (q: EngineQuestion) => EngineAnswer, model: { modelId: string; reasoningEffort?: string } = { modelId: "auto" }) {
+/** A Harness on a runtime that lists {@link MODELS}, its session on `model`, answering each Question with what `pick` gives it. */
+async function pickerSession(pick: (q: HarnessQuestion) => HarnessAnswer, model: { modelId: string; reasoningEffort?: string } = { modelId: "auto" }) {
   const runtime = new MenuRuntime();
   runtime.models = MODELS;
-  const asked: EngineQuestion[] = [];
-  const session = await engineOn(runtime).open({
+  const asked: HarnessQuestion[] = [];
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: async (q) => (asked.push(q), pick(q)),
   });
@@ -1314,10 +1344,10 @@ async function pickerSession(pick: (q: EngineQuestion) => EngineAnswer, model: {
 
 /** Answers a one-question Question with the option whose label is `label`. */
 function choose(label: string) {
-  return (q: EngineQuestion): EngineAnswer => ({ answers: { [q.questions[0].question]: label } });
+  return (q: HarnessQuestion): HarnessAnswer => ({ answers: { [q.questions[0].question]: label } });
 }
 
-test("CopilotEngine: /model asks which model to use, offering those the plan allows, and switches to the one picked", async () => {
+test("CopilotHarness: /model asks which model to use, offering those the plan allows, and switches to the one picked", async () => {
   const { runtime, session, it, asked } = await pickerSession(choose("GPT-5 mini"));
   session.send("/model");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -1345,7 +1375,7 @@ test("CopilotEngine: /model asks which model to use, offering those the plan all
   await session.close();
 });
 
-test("CopilotEngine: /model then asks for the effort when the model picked takes a choice of levels", async () => {
+test("CopilotHarness: /model then asks for the effort when the model picked takes a choice of levels", async () => {
   const answers = ["Claude Opus 5.5", "high"];
   const { runtime, session, it, asked } = await pickerSession(
     (q) => ({ answers: { [q.questions[0].question]: answers[asked.length - 1] } }),
@@ -1371,7 +1401,7 @@ test("CopilotEngine: /model then asks for the effort when the model picked takes
   await session.close();
 });
 
-test("CopilotEngine: /model with a model named switches straight to it, keeping the effort when the model takes it", async () => {
+test("CopilotHarness: /model with a model named switches straight to it, keeping the effort when the model takes it", async () => {
   const neverAsked = () => assert.fail("nothing should be asked");
   const cases: [string, { modelId: string; reasoningEffort?: string }, { modelId: string; reasoningEffort?: string }, string][] = [
     // By part of its name, from a model whose effort it doesn't take: its default.
@@ -1391,7 +1421,7 @@ test("CopilotEngine: /model with a model named switches straight to it, keeping 
   }
 });
 
-test("CopilotEngine: a model typed into /model's picker instead of picked is switched to all the same", async () => {
+test("CopilotHarness: a model typed into /model's picker instead of picked is switched to all the same", async () => {
   const { runtime, session, it } = await pickerSession(() => ({ answers: {}, response: "GPT-5 MINI" }));
   session.send("/model");
   await collect(it, (e) => e.type === "turn_ended");
@@ -1399,7 +1429,7 @@ test("CopilotEngine: a model typed into /model's picker instead of picked is swi
   await session.close();
 });
 
-test("CopilotEngine: /model refuses a model the account can't use, or an effort it doesn't take, switching nothing", async () => {
+test("CopilotHarness: /model refuses a model the account can't use, or an effort it doesn't take, switching nothing", async () => {
   const cases: [string, string][] = [
     ["/model fable", 'no model called "fable"; this account can use auto, claude-opus-5.5, gpt-5-mini'],
     // Kept from being picked by the account's policy.
@@ -1419,7 +1449,7 @@ test("CopilotEngine: /model refuses a model the account can't use, or an effort 
   }
 });
 
-test("CopilotEngine: /effort asks only for the effort of the model the session is on, or sets the one named", async () => {
+test("CopilotHarness: /effort asks only for the effort of the model the session is on, or sets the one named", async () => {
   const opus = { modelId: "claude-opus-5.5", reasoningEffort: "low" };
   const picked = await pickerSession(choose("high"), opus);
   picked.session.send("/effort");
@@ -1436,7 +1466,7 @@ test("CopilotEngine: /effort asks only for the effort of the model the session i
   await named.session.close();
 });
 
-test("CopilotEngine: /effort refuses on a model with no effort levels, or a level the model doesn't take", async () => {
+test("CopilotHarness: /effort refuses on a model with no effort levels, or a level the model doesn't take", async () => {
   const cases: [string, { modelId: string; reasoningEffort?: string }, string][] = [
     ["/effort", { modelId: "auto" }, "Auto has no effort levels to choose from"],
     ["/effort max", { modelId: "claude-opus-5.5", reasoningEffort: "low" }, 'Claude Opus 5.5 takes effort low, medium, high, not "max"'],
@@ -1452,7 +1482,7 @@ test("CopilotEngine: /effort refuses on a model with no effort levels, or a leve
   }
 });
 
-test("CopilotEngine: a switch Copilot refuses, or a model list it can't give, ends /model's Turn with the reason", async () => {
+test("CopilotHarness: a switch Copilot refuses, or a model list it can't give, ends /model's Turn with the reason", async () => {
   const refused = await pickerSession(() => assert.fail("nothing should be asked"));
   refused.runtime.session.switchError = new Error("Request session.model.switchTo failed with message: Model is not available on your plan");
   refused.session.send("/model gpt-5-mini");
@@ -1471,15 +1501,15 @@ test("CopilotEngine: a switch Copilot refuses, or a model list it can't give, en
   await unlisted.session.close();
 });
 
-test("CopilotEngine: Stop with /model's picker open cancels it: no switch, nothing said, nothing of Copilot's aborted", async () => {
+test("CopilotHarness: Stop with /model's picker open cancels it: no switch, nothing said, nothing of Copilot's aborted", async () => {
   let signal: AbortSignal | undefined;
   const runtime = new MenuRuntime();
   runtime.models = MODELS;
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     projectDir: "/tmp/copilot-project",
     onQuestion: (_q, sig) => {
       signal = sig;
-      return new Promise<EngineAnswer>((_resolve, reject) => sig.addEventListener("abort", () => reject(new Error("turn stopped"))));
+      return new Promise<HarnessAnswer>((_resolve, reject) => sig.addEventListener("abort", () => reject(new Error("turn stopped"))));
     },
   });
   const it = session.events[Symbol.asyncIterator]();
@@ -1497,7 +1527,7 @@ test("CopilotEngine: Stop with /model's picker open cancels it: no switch, nothi
   await session.close();
 });
 
-test("CopilotEngine: Stop before /model has its models to offer asks nothing and switches nothing", async () => {
+test("CopilotHarness: Stop before /model has its models to offer asks nothing and switches nothing", async () => {
   for (const command of ["/model", "/model gpt-5-mini"]) {
     let release!: () => void;
     const { runtime, session, it, asked } = await pickerSession(choose("GPT-5 mini"));
@@ -1515,7 +1545,7 @@ test("CopilotEngine: Stop before /model has its models to offer asks nothing and
   }
 });
 
-test("CopilotEngine: /model runs as the connector's own even when Copilot's command list can't be read", async () => {
+test("CopilotHarness: /model runs as the connector's own even when Copilot's command list can't be read", async () => {
   class UnreadableMenuRuntime extends FakeCopilotRuntime {
     override async createSession(options: Parameters<FakeCopilotRuntime["createSession"]>[0]) {
       const s = await super.createSession(options);
@@ -1525,7 +1555,7 @@ test("CopilotEngine: /model runs as the connector's own even when Copilot's comm
   }
   const runtime = new UnreadableMenuRuntime();
   runtime.models = MODELS;
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/model gpt-5-mini");
   await collect(it, (e) => e.type === "turn_ended");
@@ -1534,7 +1564,7 @@ test("CopilotEngine: /model runs as the connector's own even when Copilot's comm
   await session.close();
 });
 
-test("CopilotEngine: a model /model switched to isn't announced again when the next Turn starts", async () => {
+test("CopilotHarness: a model /model switched to isn't announced again when the next Turn starts", async () => {
   const { runtime, session, it } = await pickerSession(choose("GPT-5 mini"));
   session.send("/model");
   await collect(it, (e) => e.type === "turn_ended");
@@ -1547,12 +1577,12 @@ test("CopilotEngine: a model /model switched to isn't announced again when the n
   await session.close();
 });
 
-test("CopilotEngine: a Skill's command hands the agent its prompt, all in the one Turn", async () => {
+test("CopilotHarness: a Skill's command hands the agent its prompt, all in the one Turn", async () => {
   const runtime = commandRuntime({
     onInvoke: async () => ({ kind: "agent-prompt", prompt: "The user explicitly invoked the /hello skill.", displayPrompt: "/hello" }),
     onSend: (s) => s.emit(simpleTurn("HELLO-SKILL-RAN Bob")),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/hello Bob");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -1564,13 +1594,13 @@ test("CopilotEngine: a Skill's command hands the agent its prompt, all in the on
   await session.close();
 });
 
-test("CopilotEngine: a Local command Copilot refuses ends its Turn with Copilot's message", async () => {
+test("CopilotHarness: a Local command Copilot refuses ends its Turn with Copilot's message", async () => {
   const runtime = commandRuntime({
     onInvoke: async () => {
       throw new Error("Request session.commands.invoke failed with message: Usage: /compact [focus instructions]");
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/compact now please");
   const [ended] = only(await collect(it, (e) => e.type === "turn_ended"), "turn_ended");
@@ -1579,7 +1609,7 @@ test("CopilotEngine: a Local command Copilot refuses ends its Turn with Copilot'
   await session.close();
 });
 
-test("CopilotEngine: a Local command that wants a choice made says what the choices are", async () => {
+test("CopilotHarness: a Local command that wants a choice made says what the choices are", async () => {
   const runtime = commandRuntime({
     onInvoke: async () => ({
       kind: "select-subcommand",
@@ -1588,7 +1618,7 @@ test("CopilotEngine: a Local command that wants a choice made says what the choi
       options: [{ name: "today" }, { name: "week" }],
     }),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/usage");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -1596,9 +1626,9 @@ test("CopilotEngine: a Local command that wants a choice made says what the choi
   await session.close();
 });
 
-test("CopilotEngine: text that merely starts with a slash is a prompt, not a Local command", async () => {
+test("CopilotHarness: text that merely starts with a slash is a prompt, not a Local command", async () => {
   const runtime = commandRuntime({ onSend: (s) => s.emit(simpleTurn()) });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/tmp/build.log shows a failure -- why?");
   await collect(it, (e) => e.type === "turn_ended");
@@ -1607,12 +1637,12 @@ test("CopilotEngine: text that merely starts with a slash is a prompt, not a Loc
   await session.close();
 });
 
-test("CopilotEngine: a Local command can't be Steered in; it waits for the Turn to end", async () => {
+test("CopilotHarness: a Local command can't be Steered in; it waits for the Turn to end", async () => {
   const runtime = commandRuntime({
     onSend: (s, p, i) => i === 0 && hangsUntilAborted.onSend!(s, p, i),
     onInvoke: async () => ({ kind: "text", text: "done" }),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   await collect(it, (e) => e.type === "assistant_text");
@@ -1620,13 +1650,13 @@ test("CopilotEngine: a Local command can't be Steered in; it waits for the Turn 
   await session.close();
 });
 
-test("CopilotEngine: Stop during a Local command ends its Turn, and its late result is dropped", async () => {
+test("CopilotHarness: Stop during a Local command ends its Turn, and its late result is dropped", async () => {
   let finish: ((r: { kind: "text"; text: string }) => void) | undefined;
   const runtime = commandRuntime({
     onInvoke: () => new Promise((resolve) => (finish = resolve)),
     onAbort: (s) => s.emit([event("abort", { reason: "user_initiated" })]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/compact");
   await collect(it, (e) => e.type === "turn_started");
@@ -1634,7 +1664,7 @@ test("CopilotEngine: Stop during a Local command ends its Turn, and its late res
   const [ended] = only(await collect(it, (e) => e.type === "turn_ended"), "turn_ended");
   assert.equal(ended.outcome, "stopped");
   finish!({ kind: "text", text: "Compacted." });
-  const late: EngineEvent[] = [];
+  const late: HarnessEvent[] = [];
   const reading = (async () => {
     for (;;) {
       const n = await it.next();
@@ -1648,7 +1678,7 @@ test("CopilotEngine: Stop during a Local command ends its Turn, and its late res
   assert.deepEqual(late, []);
 });
 
-test("CopilotEngine: Stop just as a Skill's prompt is handed over stops that prompt's Turn once it starts", async () => {
+test("CopilotHarness: Stop just as a Skill's prompt is handed over stops that prompt's Turn once it starts", async () => {
   let startPrompt: (() => void) | undefined;
   let started = false;
   const runtime = commandRuntime({
@@ -1662,7 +1692,7 @@ test("CopilotEngine: Stop just as a Skill's prompt is handed over stops that pro
     // An abort before the prompt's Turn has started has nothing to abort.
     onAbort: (s) => started && s.emit([event("abort", { reason: "user_initiated" }), event("assistant.idle", { aborted: true })]),
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("/hello");
   await until(() => runtime.session.sent.length === 1);
@@ -1675,7 +1705,7 @@ test("CopilotEngine: Stop just as a Skill's prompt is handed over stops that pro
   await session.close();
 });
 
-test("CopilotEngine: Copilot compacting on its own is reported as automatic, which the phone shows as an overflow", async () => {
+test("CopilotHarness: Copilot compacting on its own is reported as automatic, which the phone shows as an overflow", async () => {
   const runtime = new FakeCopilotRuntime({
     onSend: (s) => {
       const [start, rest] = splitAt(simpleTurn(), (e) => e.type === "assistant.idle");
@@ -1687,7 +1717,7 @@ test("CopilotEngine: Copilot compacting on its own is reported as automatic, whi
       ]);
     },
   });
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   session.send("go");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -1698,9 +1728,9 @@ test("CopilotEngine: Copilot compacting on its own is reported as automatic, whi
 
 // --- Opening a session ------------------------------------------------------
 
-test("CopilotEngine: a fresh session announces its Conversation straight away, and runs in the project directory on the configured model", async () => {
+test("CopilotHarness: a fresh session announces its Conversation straight away, and runs in the project directory on the configured model", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime, "gpt-5.6-luna").open(openOptions());
+  const session = await harnessOn(runtime, "gpt-5.6-luna").open(openOptions());
   const it = session.events[Symbol.asyncIterator]();
   const [conversation] = await collect(it, (e) => e.type === "conversation");
   assert.deepEqual(conversation, { type: "conversation", id: "copilot-1", resumed: false });
@@ -1709,73 +1739,73 @@ test("CopilotEngine: a fresh session announces its Conversation straight away, a
   await session.close();
 });
 
-test("CopilotEngine: resume reopens the named Conversation", async () => {
+test("CopilotHarness: resume reopens the named Conversation", async () => {
   const runtime = new FakeCopilotRuntime();
   runtime.known.add("conv-1");
-  const session = await engineOn(runtime).open(openOptions({ resume: "conv-1" }));
+  const session = await harnessOn(runtime).open(openOptions({ resume: "conv-1" }));
   const [conversation] = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "conversation");
   assert.deepEqual(conversation, { type: "conversation", id: "conv-1", resumed: true });
   await session.close();
 });
 
-test("CopilotEngine: a Conversation Copilot no longer has opens fresh and says it was lost", async () => {
+test("CopilotHarness: a Conversation Copilot no longer has opens fresh and says it was lost", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions({ resume: "gone" }));
+  const session = await harnessOn(runtime).open(openOptions({ resume: "gone" }));
   const [conversation] = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "conversation");
   assert.deepEqual(conversation, { type: "conversation", id: "copilot-1", resumed: false, lostPrevious: true });
   await session.close();
 });
 
-test("CopilotEngine: opening fails with Copilot's own message when it refuses a session outright", async () => {
+test("CopilotHarness: opening fails with Copilot's own message when it refuses a session outright", async () => {
   const runtime = new FakeCopilotRuntime();
   runtime.createError = new Error("Copilot CLI is disabled by your organization's policy.");
-  await assert.rejects(engineOn(runtime).open(openOptions({ resume: "gone" })), /disabled by your organization's policy/);
+  await assert.rejects(harnessOn(runtime).open(openOptions({ resume: "gone" })), /disabled by your organization's policy/);
   assert.equal(runtime.stopped, true, "no runtime process is left behind");
 });
 
-test("CopilotEngine: verify() fails with Copilot's own message when nobody is signed in", async () => {
+test("CopilotHarness: verify() fails with Copilot's own message when nobody is signed in", async () => {
   const runtime = new FakeCopilotRuntime();
   runtime.auth = { isAuthenticated: false, statusMessage: "Not logged in. Run `copilot login`." };
-  await assert.rejects(engineOn(runtime).verify(), /Not logged in\. Run `copilot login`\./);
+  await assert.rejects(harnessOn(runtime).verify(), /Not logged in\. Run `copilot login`\./);
   assert.equal(runtime.stopped, true, "no runtime process is left behind");
 });
 
-test("CopilotEngine: verify() passes when signed in, and the session reuses the runtime it started", async () => {
+test("CopilotHarness: verify() passes when signed in, and the session reuses the runtime it started", async () => {
   let starts = 0;
   const runtime = new FakeCopilotRuntime();
-  const engine = new CopilotEngine({ startRuntime: async () => (starts++, runtime), model: "auto" });
-  await engine.verify();
-  const session = await engine.open(openOptions());
+  const harness = new CopilotHarness({ startRuntime: async () => (starts++, runtime), model: "auto", ...NOWHERE });
+  await harness.verify();
+  const session = await harness.open(openOptions());
   assert.equal(starts, 1);
   await session.close();
   assert.equal(runtime.session.disconnected, true);
   assert.equal(runtime.stopped, true, "closing the session stops the runtime process too");
 });
 
-test("CopilotEngine: reports it can Steer and takes the Connector's Memory", () => {
-  assert.deepEqual(engineOn(new FakeCopilotRuntime()).capabilities, { steer: true, memory: true });
+test("CopilotHarness: reports it can Steer and takes the Connector's Memory", () => {
+  assert.deepEqual(harnessOn(new FakeCopilotRuntime()).capabilities, { steer: true, memory: true });
 });
 
 // --- show_image forwards to onShowImage -------------------------------------
 
 /** Opens a session with the given `onShowImage`, on a fake runtime whose session the test then drives. */
 async function openWithShowImage(
-  onShowImage: (image: EngineImage, signal: AbortSignal) => Promise<ShowImageOutcome>,
+  onShowImage: (image: HarnessImage, signal: AbortSignal) => Promise<ShowImageOutcome>,
 ): Promise<{ runtime: FakeCopilotRuntime; close(): Promise<void> }> {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({ ...openOptions(), onShowImage });
+  const session = await harnessOn(runtime).open({ ...openOptions(), onShowImage });
   return { runtime, close: () => session.close() };
 }
 
-test("CopilotEngine: show_image is registered, and a call reaches onShowImage with its tool call's id", async () => {
-  const received: { image: EngineImage; signal: AbortSignal }[] = [];
+test("CopilotHarness: show_image is registered, and a call reaches onShowImage with its tool call's id", async () => {
+  const received: { image: HarnessImage; signal: AbortSignal }[] = [];
   const { runtime, close } = await openWithShowImage(async (image, signal) => {
     received.push({ image, signal });
     return { shown: true };
   });
 
   const tool = runtime.session.options.tools?.find((t) => t.name === "show_image");
-  assert.ok(tool, "show_image is offered to the Engine");
+  assert.ok(tool, "show_image is offered to the Harness");
   assert.deepEqual((tool.parameters as { required?: string[] }).required, ["path"]);
 
   const signal = new AbortController().signal;
@@ -1797,8 +1827,8 @@ test("CopilotEngine: show_image is registered, and a call reaches onShowImage wi
   await close();
 });
 
-test("CopilotEngine: a show_image with no caption reaches onShowImage without one", async () => {
-  const received: EngineImage[] = [];
+test("CopilotHarness: a show_image with no caption reaches onShowImage without one", async () => {
+  const received: HarnessImage[] = [];
   const { runtime, close } = await openWithShowImage(async (image) => {
     received.push(image);
     return { shown: true };
@@ -1810,7 +1840,7 @@ test("CopilotEngine: a show_image with no caption reaches onShowImage without on
   await close();
 });
 
-test("CopilotEngine: a show_image that fails comes back to the Engine as a failure carrying the reason", async () => {
+test("CopilotHarness: a show_image that fails comes back to the Harness as a failure carrying the reason", async () => {
   const { runtime, close } = await openWithShowImage(async () => ({ shown: false, reason: "not a PNG" }));
 
   const reply = await runtime.session.callTool("show_image", { path: "/tmp/notes.txt" }, "call_img");
@@ -1822,7 +1852,7 @@ test("CopilotEngine: a show_image that fails comes back to the Engine as a failu
   await close();
 });
 
-test("CopilotEngine: a show_image whose onShowImage throws comes back as a failure carrying the message", async () => {
+test("CopilotHarness: a show_image whose onShowImage throws comes back as a failure carrying the message", async () => {
   const { runtime, close } = await openWithShowImage(async () => {
     throw new Error("relay unreachable");
   });
@@ -1835,10 +1865,10 @@ test("CopilotEngine: a show_image whose onShowImage throws comes back as a failu
   await close();
 });
 
-test("CopilotEngine: a resumed Conversation is offered show_image too", async () => {
+test("CopilotHarness: a resumed Conversation is offered show_image too", async () => {
   const runtime = new FakeCopilotRuntime();
   runtime.known.add("copilot-earlier");
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     ...openOptions({ resume: "copilot-earlier" }),
     onShowImage: async () => ({ shown: true }),
   });
@@ -1847,17 +1877,17 @@ test("CopilotEngine: a resumed Conversation is offered show_image too", async ()
   await session.close();
 });
 
-test("CopilotEngine: a session opened without onShowImage offers no show_image tool", async () => {
+test("CopilotHarness: a session opened without onShowImage offers no show_image tool", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
 
   assert.ok(!runtime.session.options.tools?.some((t) => t.name === "show_image"));
   await session.close();
 });
 
-test("CopilotEngine: list_siblings and send_dispatch are offered with Claude's descriptions when the session can reach siblings", async () => {
+test("CopilotHarness: list_siblings and send_dispatch are offered with Claude's descriptions when the session can reach siblings", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     ...openOptions(),
     onListSiblings: async () => ({ siblings: [] }),
     onSendDispatch: async () => ({ sent: true }),
@@ -1879,9 +1909,9 @@ test("CopilotEngine: list_siblings and send_dispatch are offered with Claude's d
   await session.close();
 });
 
-test("CopilotEngine: a session opened without the dispatch callbacks offers neither dispatch tool", async () => {
+test("CopilotHarness: a session opened without the dispatch callbacks offers neither dispatch tool", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open(openOptions());
+  const session = await harnessOn(runtime).open(openOptions());
 
   const names = (runtime.session.options.tools ?? []).map((t) => t.name);
   assert.ok(!names.includes("list_siblings") && !names.includes("send_dispatch"), names.join(", "));
@@ -1890,22 +1920,22 @@ test("CopilotEngine: a session opened without the dispatch callbacks offers neit
 
 /** Like {@link openWithShowImage}, for `archive_file` and `onArchiveFile`. */
 async function openWithArchiveFile(
-  onArchiveFile: (file: EngineFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>,
+  onArchiveFile: (file: HarnessFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>,
 ): Promise<{ runtime: FakeCopilotRuntime; close(): Promise<void> }> {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({ ...openOptions(), onArchiveFile });
+  const session = await harnessOn(runtime).open({ ...openOptions(), onArchiveFile });
   return { runtime, close: () => session.close() };
 }
 
-test("CopilotEngine: archive_file is registered like Claude's, and a call reaches onArchiveFile with its tool call's id", async () => {
-  const received: { file: EngineFile; signal: AbortSignal }[] = [];
+test("CopilotHarness: archive_file is registered like Claude's, and a call reaches onArchiveFile with its tool call's id", async () => {
+  const received: { file: HarnessFile; signal: AbortSignal }[] = [];
   const { runtime, close } = await openWithArchiveFile(async (file, signal) => {
     received.push({ file, signal });
     return { archived: true, filename: "app.exe", byteLength: 48_234_496 };
   });
 
   const tool = runtime.session.options.tools?.find((t) => t.name === "archive_file");
-  assert.ok(tool, "archive_file is offered to the Engine");
+  assert.ok(tool, "archive_file is offered to the Harness");
   assert.equal(tool.description, ARCHIVE_FILE_DESCRIPTION);
   assert.deepEqual(tool.parameters, {
     type: "object",
@@ -1929,7 +1959,7 @@ test("CopilotEngine: archive_file is registered like Claude's, and a call reache
   await close();
 });
 
-test("CopilotEngine: an archive_file that fails comes back to the Engine as a failure carrying the reason", async () => {
+test("CopilotHarness: an archive_file that fails comes back to the Harness as a failure carrying the reason", async () => {
   const { runtime, close } = await openWithArchiveFile(async () => ({ archived: false, reason: "no file there" }));
 
   const reply = await runtime.session.callTool("archive_file", { path: "dist/app.exe" }, "call_file");
@@ -1941,7 +1971,7 @@ test("CopilotEngine: an archive_file that fails comes back to the Engine as a fa
   await close();
 });
 
-test("CopilotEngine: an archive_file whose onArchiveFile throws comes back as a failure carrying the message", async () => {
+test("CopilotHarness: an archive_file whose onArchiveFile throws comes back as a failure carrying the message", async () => {
   const { runtime, close } = await openWithArchiveFile(async () => {
     throw new Error("relay unreachable");
   });
@@ -1959,12 +1989,12 @@ test("CopilotEngine: an archive_file whose onArchiveFile throws comes back as a 
  * over or the session disconnects; `session.abort()` itself aborts nothing.
  * The call's signal here is never aborted, so only the Stop can end it.
  */
-test("CopilotEngine: a Stop aborts an archive_file in progress without waiting on Copilot", async () => {
+test("CopilotHarness: a Stop aborts an archive_file in progress without waiting on Copilot", async () => {
   let received: AbortSignal | undefined;
   let started!: () => void;
   const running = new Promise<void>((resolve) => (started = resolve));
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     ...openOptions(),
     onArchiveFile: async (_file, signal) => {
       received = signal;
@@ -1985,7 +2015,7 @@ test("CopilotEngine: a Stop aborts an archive_file in progress without waiting o
   await session.close();
 });
 
-test("CopilotEngine: an archive_file's signal aborts when Copilot ends the call", async () => {
+test("CopilotHarness: an archive_file's signal aborts when Copilot ends the call", async () => {
   let received: AbortSignal | undefined;
   const { runtime, close } = await openWithArchiveFile(async (_file, signal) => {
     received = signal;
@@ -2000,9 +2030,9 @@ test("CopilotEngine: an archive_file's signal aborts when Copilot ends the call"
   await close();
 });
 
-test("CopilotEngine: a session opened with both callbacks offers both tools", async () => {
+test("CopilotHarness: a session opened with both callbacks offers both tools", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     ...openOptions(),
     onShowImage: async () => ({ shown: true }),
     onArchiveFile: async () => ({ archived: false, reason: "unused" }),
@@ -2012,32 +2042,32 @@ test("CopilotEngine: a session opened with both callbacks offers both tools", as
   await session.close();
 });
 
-test("CopilotEngine: a session opened without onArchiveFile offers no archive_file tool", async () => {
+test("CopilotHarness: a session opened without onArchiveFile offers no archive_file tool", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({ ...openOptions(), onShowImage: async () => ({ shown: true }) });
+  const session = await harnessOn(runtime).open({ ...openOptions(), onShowImage: async () => ({ shown: true }) });
 
   assert.ok(!runtime.session.options.tools?.some((t) => t.name === "archive_file"));
   await session.close();
 });
 
-test("CopilotEngine: remember is registered with its four fields, and only when onRemember is given", async () => {
+test("CopilotHarness: remember is registered with its four fields, and only when onRemember is given", async () => {
   const withIt = new FakeCopilotRuntime();
-  const session = await engineOn(withIt).open({ ...openOptions(), onRemember: async () => ({ saved: false, reason: "unused" }) });
+  const session = await harnessOn(withIt).open({ ...openOptions(), onRemember: async () => ({ saved: false, reason: "unused" }) });
   const tool = withIt.session.options.tools?.find((t) => t.name === "remember");
-  assert.ok(tool, "remember is offered to the Engine");
+  assert.ok(tool, "remember is offered to the Harness");
   assert.deepEqual((tool.parameters as { required?: string[] }).required,["scope", "name", "description", "content"]);
   await session.close();
 
   const without = new FakeCopilotRuntime();
-  const bare = await engineOn(without).open(openOptions());
+  const bare = await harnessOn(without).open(openOptions());
   assert.ok(!without.session.options.tools?.some((t) => t.name === "remember"));
   await bare.close();
 });
 
-test("CopilotEngine: a remember call missing a field fails without reaching onRemember", async () => {
+test("CopilotHarness: a remember call missing a field fails without reaching onRemember", async () => {
   const runtime = new FakeCopilotRuntime();
   let called = false;
-  const session = await engineOn(runtime).open({
+  const session = await harnessOn(runtime).open({
     ...openOptions(),
     onRemember: async () => {
       called = true;
@@ -2050,28 +2080,28 @@ test("CopilotEngine: a remember call missing a field fails without reaching onRe
   await session.close();
 });
 
-test("CopilotEngine: the startup text is appended to Copilot's system message on create and on resume, and memory stays unset", async () => {
+test("CopilotHarness: the startup text is appended to Copilot's system message on create and on resume, and memory stays unset", async () => {
   for (const resume of [undefined, "copilot-existing"]) {
     const runtime = new FakeCopilotRuntime();
-    const session = await engineOn(runtime).open({ ...openOptions({ resume }), startupText: async () => STARTUP_TEXT });
+    const session = await harnessOn(runtime).open({ ...openOptions({ resume }), startupText: async () => STARTUP_TEXT });
     assert.deepEqual(runtime.session.options.systemMessage, { mode: "append", content: STARTUP_TEXT });
     assert.ok(!("memory" in runtime.session.options));
     await session.close();
   }
 });
 
-test("CopilotEngine: no startup text means no system message option", async () => {
+test("CopilotHarness: no startup text means no system message option", async () => {
   const runtime = new FakeCopilotRuntime();
-  const session = await engineOn(runtime).open({ ...openOptions(), startupText: async () => undefined });
+  const session = await harnessOn(runtime).open({ ...openOptions(), startupText: async () => undefined });
   assert.ok(!("systemMessage" in runtime.session.options));
   await session.close();
 });
 
-test("a Memory saved by a Copilot Session is told to a new Session, and one saved by another Engine reaches Copilot", async () => {
+test("a Memory saved by a Copilot Session is told to a new Session, and one saved by another Harness reaches Copilot", async () => {
   const root = mkdtempSync(join(tmpdir(), "copilot-memory-"));
   try {
     const first = new FakeCopilotRuntime();
-    const copilotSession = await engineOn(first).open({ ...openOptions(), ...memoryOptions(root, root) });
+    const copilotSession = await harnessOn(first).open({ ...openOptions(), ...memoryOptions(root, root) });
     const { toolUseId, ...call } = REMEMBER_CALL;
     await first.session.callTool("remember", call, toolUseId);
     await copilotSession.close();
@@ -2082,7 +2112,7 @@ test("a Memory saved by a Copilot Session is told to a new Session, and one save
       new AbortController().signal,
     );
     const second = new FakeCopilotRuntime();
-    const next = await engineOn(second).open({ ...openOptions(), ...memoryOptions(root, root) });
+    const next = await harnessOn(second).open({ ...openOptions(), ...memoryOptions(root, root) });
     const appended = second.session.options.systemMessage;
     assert.ok(appended && appended.mode !== "replace" && appended.content?.includes("editor: Preferred editor"));
     assert.ok(appended.content?.includes("commit-style"));

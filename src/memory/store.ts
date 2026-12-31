@@ -9,8 +9,8 @@ import {
   indexFullText,
   memoryFolderUnavailableText,
   memoryTooLargeText,
-} from "../engine/memoryTools";
-import type { ForgetOutcome } from "../engine/types";
+} from "../harness/memoryTools";
+import type { ForgetOutcome } from "../harness/types";
 import { looksLikeCredential, MAX_DESCRIPTION_BYTES, MEMORY_LIMITS, type MemoryLimits } from "./limits";
 
 export type MemoryScope = "global" | { project: string };

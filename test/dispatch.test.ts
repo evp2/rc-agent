@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sayAndFinish, type FakeTurnContext, type FakeTurnHandler } from "../src/engine/fakeEngine.ts";
+import { sayAndFinish, type FakeTurnContext, type FakeTurnHandler } from "../src/harness/fakeHarness.ts";
 import type { CommandRecord } from "../src/relay/client.ts";
 import { runTurn } from "../src/session/turn.ts";
 import { checkForSteer } from "../src/session/watchers.ts";
-import { cmd, dispatchCmd, makeTurnHarness, until, type FakeRelay, type TurnHarness } from "./doubles.ts";
+import { cmd, dispatchCmd, makeTurnRig, until, type FakeRelay, type TurnRig } from "./doubles.ts";
 
 /** Runs one Turn for `command` whose body is `body`, and returns what it produced. */
 async function inTurn<T>(
   command: CommandRecord,
   body: (turn: FakeTurnContext) => Promise<T>,
   arrange: (relay: FakeRelay) => void = () => {},
-): Promise<{ h: TurnHarness; result: T }> {
+): Promise<{ h: TurnRig; result: T }> {
   let result: T | undefined;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: () => async (turn) => {
       result = await body(turn);
     },
@@ -24,7 +24,7 @@ async function inTurn<T>(
   return { h, result: result as T };
 }
 
-test("list_siblings returns only each sibling's id, project directory, Engine and name", async () => {
+test("list_siblings returns only each sibling's id, project directory, Harness and name", async () => {
   const { h, result } = await inTurn(
     cmd("who can I reach"),
     (turn) => turn.listSiblings(),
@@ -33,7 +33,7 @@ test("list_siblings returns only each sibling's id, project directory, Engine an
         {
           session_id: "s2",
           project_dir: "/work/connector",
-          engine: "pi",
+          harness: "pi",
           name: "connector",
           secret: "shh",
           control_code: "ABCD",
@@ -43,7 +43,7 @@ test("list_siblings returns only each sibling's id, project directory, Engine an
   );
 
   assert.deepEqual(result, {
-    siblings: [{ sessionId: "s2", projectDir: "/work/connector", engine: "pi", name: "connector" }],
+    siblings: [{ sessionId: "s2", projectDir: "/work/connector", harness: "pi", name: "connector" }],
   });
   await h.close();
 });
@@ -146,9 +146,9 @@ test("a Turn a promoted Dispatch started can still list siblings", async () => {
   await h.close();
 });
 
-test("a promoted Dispatch reaches the Engine labelled with its sender, apart from the user's words", async () => {
+test("a promoted Dispatch reaches the Harness labelled with its sender, apart from the user's words", async () => {
   let received: string | undefined;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received = text;
       return sayAndFinish("on it");
@@ -166,9 +166,9 @@ test("a promoted Dispatch reaches the Engine labelled with its sender, apart fro
   await h.close();
 });
 
-test("a Command from the phone reaches the Engine unframed", async () => {
+test("a Command from the phone reaches the Harness unframed", async () => {
   let received: string | undefined;
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (_cause, text) => {
       received = text;
       return sayAndFinish("ok");
@@ -189,7 +189,7 @@ const workUntilInterrupted: FakeTurnHandler = async (ctx) => {
 
 test("a promoted Dispatch arriving mid-Turn queues behind it instead of Steering it", async () => {
   const causes: string[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause, text) => {
       causes.push(cause);
       return text === "first" ? workUntilInterrupted : sayAndFinish("ran");
@@ -209,7 +209,7 @@ test("a promoted Dispatch arriving mid-Turn queues behind it instead of Steering
 
   assert.deepEqual(h.ctx.handBackBuffer, [dispatched]);
   assert.ok(!h.ctx.currentTurn?.steeredThisSubTurn, "the Turn's one Steer is still unspent");
-  h.ctx.engineSession.stop();
+  h.ctx.harnessSession.stop();
   await turn;
   assert.deepEqual(causes, ["command"]);
   await h.close();
@@ -217,7 +217,7 @@ test("a promoted Dispatch arriving mid-Turn queues behind it instead of Steering
 
 test("a promoted Dispatch ahead of a person's own Command in the poll queues, and does not stop that Command Steering", async () => {
   const causes: string[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => {
       causes.push(cause);
       return cause === "steer" ? sayAndFinish("steered") : workUntilInterrupted;
@@ -246,16 +246,16 @@ test("a promoted Dispatch ahead of a person's own Command in the poll queues, an
   await h.close();
 });
 
-test("a promoted Dispatch arriving while the Engine works on its own waits for that Turn to end", async () => {
+test("a promoted Dispatch arriving while the Harness works on its own waits for that Turn to end", async () => {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const causes: string[] = [];
-  const h = await makeTurnHarness({
+  const h = await makeTurnRig({
     handlerFor: (cause) => {
       causes.push(cause);
-      return cause === "engine"
+      return cause === "harness"
         ? async (ctx) => {
             ctx.emit({ type: "assistant_text", text: "working alone" });
             await Promise.race([gate, ctx.waitForInterruption()]);
@@ -264,16 +264,16 @@ test("a promoted Dispatch arriving while the Engine works on its own waits for t
         : sayAndFinish("ran the dispatch");
     },
   });
-  h.session.triggerEngineTurn();
+  h.session.triggerHarnessTurn();
   await until(() => h.ctx.eventBuffer.some((e) => e.text === "working alone"));
-  await until(() => !!h.ctx.engineTurn);
+  await until(() => !!h.ctx.harnessTurn);
 
   const dispatched = runTurn(h.ctx, dispatchCmd("a dispatched task"));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(causes, ["engine"], "the Engine's own Turn was not Steered");
+  assert.deepEqual(causes, ["harness"], "the Harness's own Turn was not Steered");
   release();
   await dispatched;
 
-  assert.deepEqual(causes, ["engine", "command"]);
+  assert.deepEqual(causes, ["harness", "command"]);
   await h.close();
 });

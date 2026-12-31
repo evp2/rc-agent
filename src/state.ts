@@ -9,15 +9,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
-import type { EngineKind } from "./engine/types";
+import type { HarnessKind } from "./harness/types";
+import { isProcessAlive, resolveStateDir } from "./stateDir";
 
 /** Bumped only when a field's meaning changes; unknown versions are discarded. */
 const STATE_VERSION = 1;
 
-const STATE_DIR = join(homedir(), ".claude-remote-control");
+const STATE_DIR = resolveStateDir();
 
 /**
  * The connector's durable record for one project directory. It serves two jobs
@@ -61,14 +61,14 @@ export interface ConnectorState {
    * both as "interrupted" would say something false about the queued one.
    */
   inFlight?: { seq: string; text: string; status: "running" | "queued" }[];
-  /** The Engine's own id for the Conversation, resumed across restarts. Dropped when rotating. */
+  /** The Harness's own id for the Conversation, resumed across restarts. Dropped when rotating. */
   conversationId?: string;
   /**
-   * Which Engine held the Conversation. A Conversation id means nothing to a
-   * different Engine, so a state file written by one is never resumed by
+   * Which Harness held the Conversation. A Conversation id means nothing to a
+   * different Harness, so a state file written by one is never resumed by
    * another.
    */
-  engine: EngineKind;
+  harness: HarnessKind;
   /**
    * Background tasks the connector last saw running, kept so a restart can
    * report each as `interrupted` rather than leaving the phone's inline card
@@ -109,27 +109,36 @@ export interface ConnectorState {
 }
 
 /**
- * Keyed by project directory and Engine rather than by pid, so a restarted
- * connector finds its predecessor's session and two Engines sharing a
+ * Keyed by project directory and Harness rather than by pid, so a restarted
+ * connector finds its predecessor's session and two Harnesses sharing a
  * worktree never collide.
  */
-export function stateKey(projectDir: string, engine: EngineKind): string {
-  return shortHash(`${projectDir}\0${engine}`);
+export function stateKey(projectDir: string, harness: HarnessKind): string {
+  return shortHash(`${projectDir}\0${harness}`);
 }
 
 function shortHash(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
 }
 
-export function statePath(projectDir: string, engine: EngineKind): string {
-  return join(STATE_DIR, `${stateKey(projectDir, engine)}.json`);
+export function statePath(projectDir: string, harness: HarnessKind): string {
+  return join(STATE_DIR, `${stateKey(projectDir, harness)}.json`);
 }
 
-export function logPath(projectDir: string, engine: EngineKind): string {
-  return join(STATE_DIR, `${stateKey(projectDir, engine)}.log`);
+export function logPath(projectDir: string, harness: HarnessKind): string {
+  return join(STATE_DIR, `${stateKey(projectDir, harness)}.log`);
 }
 
-/** Where a connector from before per-Engine state kept a worktree's state. */
+export function generatedSetupDir(projectDir: string, harness: HarnessKind): string {
+  return join(STATE_DIR, "harness-setups", stateKey(projectDir, harness));
+}
+
+/** Shared by every config, worktree and Harness on this machine. */
+export function repositoryCacheDir(): string {
+  return join(STATE_DIR, "repositories");
+}
+
+/** Where a connector from before per-Harness state kept a worktree's state. */
 function worktreeOnlyStatePath(projectDir: string): string {
   return join(STATE_DIR, `${shortHash(projectDir)}.json`);
 }
@@ -144,22 +153,22 @@ export function ensureStateDir(): void {
  * is never fatal: the connector treats it as "no previous session" and rotates,
  * which costs a re-pair but always starts.
  */
-export function readState(projectDir: string, engine: EngineKind): ConnectorState | undefined {
-  const perEngine = statePath(projectDir, engine);
-  const path = existsSync(perEngine) ? perEngine : worktreeOnlyStateFor(projectDir, engine);
+export function readState(projectDir: string, harness: HarnessKind): ConnectorState | undefined {
+  const perHarness = statePath(projectDir, harness);
+  const path = existsSync(perHarness) ? perHarness : worktreeOnlyStateFor(projectDir, harness);
   if (!path) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as LegacyConnectorState;
     if (parsed.version !== STATE_VERSION) return undefined;
     if (!parsed.sessionId || !parsed.secret) return undefined;
-    // Files from before the Engine seam name the Conversation `sdkSessionId`
-    // and record no Engine -- every one of them was written by Claude.
+    // Files from before the Harness seam name the Conversation `sdkSessionId`
+    // and record no Harness -- every one of them was written by Claude.
     // Dropping the old key here is what makes the next write use the new one.
-    const { sdkSessionId, ...rest } = parsed;
+    const { sdkSessionId, engine: oldHarness, ...rest } = parsed;
     return {
       ...rest,
       conversationId: rest.conversationId ?? sdkSessionId,
-      engine: rest.engine ?? "claude",
+      harness: rest.harness ?? oldHarness ?? "claude",
     };
   } catch {
     return undefined;
@@ -167,26 +176,27 @@ export function readState(projectDir: string, engine: EngineKind): ConnectorStat
 }
 
 /** Read in place, never moved, so listing siblings can't pull a file out from under an old-version connector. */
-function worktreeOnlyStateFor(projectDir: string, engine: EngineKind): string | undefined {
+function worktreeOnlyStateFor(projectDir: string, harness: HarnessKind): string | undefined {
   const path = worktreeOnlyStatePath(projectDir);
   if (!existsSync(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as LegacyConnectorState;
-    return (parsed.engine ?? "claude") === engine ? path : undefined;
+    return (parsed.harness ?? parsed.engine ?? "claude") === harness ? path : undefined;
   } catch {
     return undefined;
   }
 }
 
 /** What an older connector may have left on disk. */
-type LegacyConnectorState = Omit<ConnectorState, "engine"> & {
-  engine?: EngineKind;
+type LegacyConnectorState = Omit<ConnectorState, "harness"> & {
+  harness?: HarnessKind;
+  engine?: HarnessKind;
   sdkSessionId?: string;
 };
 
 /**
  * Whether a restarting connector may try to resume from `previous`. State
- * belonging to a different project directory or Engine is ignored rather than
+ * belonging to a different project directory or Harness is ignored rather than
  * trusted -- a config edit should not silently reattach the connector to a
  * session, or a Conversation, created under the old settings.
  *
@@ -198,9 +208,9 @@ type LegacyConnectorState = Omit<ConnectorState, "engine"> & {
 export function isReusableState(
   previous: ConnectorState | undefined,
   config: { projectDir: string },
-  engine: EngineKind,
+  harness: HarnessKind,
 ): previous is ConnectorState {
-  return !!previous && previous.projectDir === config.projectDir && previous.engine === engine;
+  return !!previous && previous.projectDir === config.projectDir && previous.harness === harness;
 }
 
 /**
@@ -210,48 +220,33 @@ export function isReusableState(
  */
 export function writeState(state: ConnectorState): void {
   ensureStateDir();
-  const path = statePath(state.projectDir, state.engine);
+  const path = statePath(state.projectDir, state.harness);
   const tmp = `${path}.${process.pid}.tmp`;
   const body = JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2);
   writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
-  const worktreeOnly = worktreeOnlyStateFor(state.projectDir, state.engine);
+  const worktreeOnly = worktreeOnlyStateFor(state.projectDir, state.harness);
   if (worktreeOnly) rmSync(worktreeOnly, { force: true });
 }
 
-export function clearState(projectDir: string, engine: EngineKind): void {
-  const path = statePath(projectDir, engine);
+export function clearState(projectDir: string, harness: HarnessKind): void {
+  const path = statePath(projectDir, harness);
   if (existsSync(path)) unlinkSync(path);
 }
 
 /**
- * Whether a process with this pid exists. Signal 0 performs the permission and
- * existence checks without delivering anything; EPERM means it exists but is
- * owned by someone else, which still counts as alive.
- */
-export function isProcessAlive(pid: number): boolean {
-  if (!pid || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-/**
- * The live connector on one Engine for a project directory, if there is one.
+ * The live connector on one Harness for a project directory, if there is one.
  *
  * A pid alone can be reused by an unrelated process after a hard reboot, so
  * callers that act on this (`rc-agent stop`) should treat it as advisory. `rc-agent
  * status` corroborates it against the relay's own view of when it last heard
  * from the connector, which no stale pid can fake.
  */
-export function liveConnector(projectDir: string, engine: EngineKind): ConnectorState | undefined {
-  const state = readState(projectDir, engine);
+export function liveConnector(projectDir: string, harness: HarnessKind): ConnectorState | undefined {
+  const state = readState(projectDir, harness);
   if (!state) return undefined;
   return isProcessAlive(state.pid) ? state : undefined;
 }
 
-export { STATE_VERSION, STATE_DIR };
+export { isProcessAlive, STATE_VERSION, STATE_DIR };

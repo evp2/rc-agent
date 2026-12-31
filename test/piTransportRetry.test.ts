@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
-import { retryTransportErrors } from "../src/engine/pi/transportRetry.ts";
+import { retryTransportErrors } from "../src/harness/pi/transportRetry.ts";
 
 function failed(errorMessage: string, stopReason: "error" | "stop" = "error"): AssistantMessage {
   return { stopReason, errorMessage } as AssistantMessage;

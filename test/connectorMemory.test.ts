@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { FakeEngine } from "../src/engine/fakeEngine.ts";
-import type { EngineKind, OpenOptions } from "../src/engine/types.ts";
+import { FakeHarness } from "../src/harness/fakeHarness.ts";
+import type { HarnessKind, OpenOptions } from "../src/harness/types.ts";
 
 // The state directory is fixed under HOME when its module loads.
 const home = mkdtempSync(join(tmpdir(), "crc-connector-memory-home-"));
@@ -34,9 +34,9 @@ async function endedRelay(t: TestContext): Promise<string> {
   return baseUrl;
 }
 
-async function openedWith(t: TestContext, kind: EngineKind, capabilities?: { memory?: boolean }): Promise<OpenOptions> {
-  const engine = new FakeEngine({ kind, capabilities, handlerFor: () => async () => undefined });
-  const open = t.mock.method(engine, "open");
+async function openedWith(t: TestContext, kind: HarnessKind, capabilities?: { memory?: boolean }): Promise<OpenOptions> {
+  const harness = new FakeHarness({ kind, capabilities, handlerFor: () => async () => undefined });
+  const open = t.mock.method(harness, "open");
   t.mock.method(console, "log", () => undefined);
   const projectDir = join(mkdtempSync(join(tmpdir(), "crc-connector-memory-")), "project");
   mkdirSync(projectDir);
@@ -47,13 +47,13 @@ async function openedWith(t: TestContext, kind: EngineKind, capabilities?: { mem
       projectDir,
       provider: { type: "copilot", model: "auto" },
     },
-    engine,
+    harness,
   );
   await handle.done;
   return open.mock.calls[0]!.arguments[0];
 }
 
-test("an Engine without the Connector's Memory gets no remember, forget or startup text, whatever its name", async (t) => {
+test("a Harness without the Connector's Memory gets no remember, forget or startup text, whatever its name", async (t) => {
   for (const capabilities of [{ memory: false }, undefined]) {
     const options = await openedWith(t, "pi", capabilities);
     assert.equal(options.onRemember, undefined);
@@ -62,7 +62,7 @@ test("an Engine without the Connector's Memory gets no remember, forget or start
   }
 });
 
-test("an Engine that takes the Connector's Memory gets remember, forget and the startup text, whatever its name", async (t) => {
+test("a Harness that takes the Connector's Memory gets remember, forget and the startup text, whatever its name", async (t) => {
   assert.ok(MEMORY_ROOT.startsWith(home), "Memories go to the scratch home");
   const options = await openedWith(t, "claude", { memory: true });
   assert.ok(options.onRemember && options.onForget && options.startupText);

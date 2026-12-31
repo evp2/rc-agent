@@ -1,13 +1,13 @@
-import { FakeEngine, sayAndFinish, type FakeEngineScript, type FakeEngineSession } from "../src/engine/fakeEngine.ts";
-import type { Engine, EngineSession } from "../src/engine/types.ts";
+import { FakeHarness, sayAndFinish, type FakeHarnessScript, type FakeHarnessSession } from "../src/harness/fakeHarness.ts";
+import type { Harness, HarnessSession } from "../src/harness/types.ts";
 import type { CommandRecord, DispatchResult, EventInput, FileUpload, ImageUpload, RelayClient, Sibling } from "../src/relay/client.ts";
 import { archiveFile } from "../src/session/archivedFiles.ts";
 import type { SessionContext } from "../src/session/context.ts";
-import { createBannerDeduper } from "../src/session/engineEvents.ts";
+import { createBannerDeduper } from "../src/session/harnessEvents.ts";
 import { listSiblings, sendDispatch } from "../src/session/dispatch.ts";
 import { InFlight, type InFlightDeps } from "../src/session/inFlight.ts";
 import { showImage } from "../src/session/images.ts";
-import { pumpEngineEvents } from "../src/session/pump.ts";
+import { pumpHarnessEvents } from "../src/session/pump.ts";
 import { answerQuestion } from "../src/session/watchers.ts";
 import type { ConnectorState } from "../src/state.ts";
 
@@ -186,7 +186,7 @@ export class FakeRelay {
   }
 }
 
-export interface LedgerHarness {
+export interface LedgerRig {
   ledger: InFlight;
   relay: FakeRelay;
   /** Every state patch the ledger asked for, in order. */
@@ -194,7 +194,7 @@ export interface LedgerHarness {
   emitted: EventInput[];
 }
 
-export function makeLedger(opts: { cursor?: string } = {}): LedgerHarness {
+export function makeLedger(opts: { cursor?: string } = {}): LedgerRig {
   const relay = new FakeRelay();
   const patches: Partial<ConnectorState>[] = [];
   const emitted: EventInput[] = [];
@@ -232,31 +232,31 @@ export function dispatchCmd(text: string, fromSession = "s-relay", fromProjectDi
   };
 }
 
-export interface TurnHarness {
+export interface TurnRig {
   ctx: SessionContext;
   ledger: InFlight;
   relay: FakeRelay;
   written: ConnectorState[];
-  /** The open Engine session the harness's pump reads -- a FakeEngineSession unless `engine` was overridden. */
-  session: FakeEngineSession;
-  /** Closes the Engine session and waits for the pump to drain what it had left. */
+  /** The open Harness session the rig's pump reads -- a FakeHarnessSession unless `harness` was overridden. */
+  session: FakeHarnessSession;
+  /** Closes the Harness session and waits for the pump to drain what it had left. */
   close(): Promise<void>;
 }
 
 /**
- * A SessionContext driving a fake Engine, with no relay, no state file and no
+ * A SessionContext driving a fake Harness, with no relay, no state file and no
  * agent process, and the session's event pump already running. Everything a
  * Turn touches that leaves the process is a field on the context, which is
  * what makes this possible at all.
  */
-export async function makeTurnHarness(
+export async function makeTurnRig(
   opts: {
     /** Each Turn's scripted body -- defaults to a Turn that says "ok" and ends. */
-    handlerFor?: FakeEngineScript["handlerFor"];
-    /** The rest of the fake Engine's script: a resume target, an announcement, a menu, ... */
-    script?: Partial<FakeEngineScript>;
-    /** A real Engine to drive instead of the fake -- for a regression pinned against one adapter's own behaviour. */
-    engine?: Engine;
+    handlerFor?: FakeHarnessScript["handlerFor"];
+    /** The rest of the fake Harness's script: a resume target, an announcement, a menu, ... */
+    script?: Partial<FakeHarnessScript>;
+    /** A real Harness to drive instead of the fake -- for a regression pinned against one adapter's own behaviour. */
+    harness?: Harness;
     /** What `open()` is asked to resume, as a state file would supply it. */
     resume?: string;
     /** A real directory for the Turn to run in -- only tests of git-derived behaviour need one. */
@@ -264,12 +264,12 @@ export async function makeTurnHarness(
     /** Overrides merged into the fake config -- e.g. `inactivityCompact` for Auto-compact tests. */
     config?: Partial<SessionContext["config"]>;
   } = {},
-): Promise<TurnHarness> {
+): Promise<TurnRig> {
   const relay = new FakeRelay();
   const written: ConnectorState[] = [];
   const projectDir = opts.projectDir ?? "/tmp/project";
-  const engine =
-    opts.engine ?? new FakeEngine({ handlerFor: opts.handlerFor ?? (() => sayAndFinish("ok")), ...opts.script });
+  const harness =
+    opts.harness ?? new FakeHarness({ handlerFor: opts.handlerFor ?? (() => sayAndFinish("ok")), ...opts.script });
 
   let ctx: SessionContext;
   const ledger = new InFlight({
@@ -283,7 +283,7 @@ export async function makeTurnHarness(
     },
   });
 
-  const session: EngineSession = await engine.open({
+  const session: HarnessSession = await harness.open({
     projectDir,
     resume: opts.resume,
     onQuestion: (question, signal) => answerQuestion(ctx, question, signal),
@@ -302,8 +302,8 @@ export async function makeTurnHarness(
       provider: { type: "anthropic" },
       ...opts.config,
     } as SessionContext["config"],
-    engine,
-    engineSession: session,
+    harness,
+    harnessSession: session,
     bannerFor: createBannerDeduper(),
     writeState: (state) => {
       written.push(state);
@@ -316,7 +316,7 @@ export async function makeTurnHarness(
       sessionId: "sess",
       secret: "sec",
       phoneUrl: "http://relay.test/?s=sess",
-      engine: "claude",
+      harness: "claude",
       pid: 1,
       startedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -332,18 +332,18 @@ export async function makeTurnHarness(
     questionPending: false,
     withdrawnQuestions: [],
     currentTurn: undefined,
-    engineTurn: undefined,
+    harnessTurn: undefined,
     contextWarningActive: false,
     flushChain: Promise.resolve(),
   };
 
-  const pumping = pumpEngineEvents(ctx);
+  const pumping = pumpHarnessEvents(ctx);
   return {
     ctx,
     ledger,
     relay,
     written,
-    session: session as FakeEngineSession,
+    session: session as FakeHarnessSession,
     async close() {
       await session.close();
       await pumping;

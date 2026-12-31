@@ -4,21 +4,21 @@ import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type Usage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
-import type { EngineAnswer, EngineEvent, EngineSession, EngineUsage } from "../src/engine/types.ts";
-import { answeringByPrompt, piEngineOn, writePiSettings } from "./piDoubles.ts";
+import type { HarnessAnswer, HarnessEvent, HarnessSession, HarnessUsage } from "../src/harness/types.ts";
+import { answeringByPrompt, piHarnessOn, writePiSettings } from "./piDoubles.ts";
 
 after(() => writePiSettings({}));
 
-type TurnEnded = Extract<EngineEvent, { type: "turn_ended" }>;
+type TurnEnded = Extract<HarnessEvent, { type: "turn_ended" }>;
 
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 
 function openOptions(projectDir: string) {
-  return { projectDir, onQuestion: () => new Promise<EngineAnswer>(() => undefined) };
+  return { projectDir, onQuestion: () => new Promise<HarnessAnswer>(() => undefined) };
 }
 
-async function readTurns(session: EngineSession, count: number): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+async function readTurns(session: HarnessSession, count: number): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -27,7 +27,7 @@ async function readTurns(session: EngineSession, count: number): Promise<EngineE
   throw new Error(`event stream ended after ${JSON.stringify(events)}`);
 }
 
-function lastTurnEnded(events: EngineEvent[]): TurnEnded {
+function lastTurnEnded(events: HarnessEvent[]): TurnEnded {
   return events.filter((e): e is TurnEnded => e.type === "turn_ended").at(-1)!;
 }
 
@@ -43,7 +43,7 @@ function recordedUsages(projectDir: string, conversationId: string): Usage[] {
     });
 }
 
-function summed(usages: Usage[]): EngineUsage {
+function summed(usages: Usage[]): HarnessUsage {
   return {
     inputTokens: usages.reduce((n, u) => n + u.input, 0),
     outputTokens: usages.reduce((n, u) => n + u.output, 0),
@@ -53,8 +53,8 @@ function summed(usages: Usage[]): EngineUsage {
   };
 }
 
-function conversationId(events: EngineEvent[]): string {
-  const conversation = events.find((e) => e.type === "conversation") as Extract<EngineEvent, { type: "conversation" }>;
+function conversationId(events: HarnessEvent[]): string {
+  const conversation = events.find((e) => e.type === "conversation") as Extract<HarnessEvent, { type: "conversation" }>;
   return conversation.id;
 }
 
@@ -85,9 +85,9 @@ const twoCalls = () => [
   fauxAssistantMessage("done"),
 ];
 
-test("PiEngine: a Turn's Usage is the sum of its model calls, in tokens and dollars on a per-call login", async () => {
-  const pi = piEngineOn(twoCalls(), { model: { cost: PRICES } });
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: a Turn's Usage is the sum of its model calls, in tokens and dollars on a per-call login", async () => {
+  const pi = piHarnessOn(twoCalls(), { model: { cost: PRICES } });
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("look around");
   const events = await readTurns(session, 1);
   await session.close();
@@ -99,9 +99,9 @@ test("PiEngine: a Turn's Usage is the sum of its model calls, in tokens and doll
   assert.deepEqual(usage, summed(recorded));
 });
 
-test("PiEngine: on a subscription login a Turn records its tokens but no dollar figure", async () => {
-  const pi = piEngineOn(twoCalls(), { model: { cost: PRICES }, subscription: true });
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: on a subscription login a Turn records its tokens but no dollar figure", async () => {
+  const pi = piHarnessOn(twoCalls(), { model: { cost: PRICES }, subscription: true });
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("look around");
   const events = await readTurns(session, 1);
   await session.close();
@@ -112,8 +112,8 @@ test("PiEngine: on a subscription login a Turn records its tokens but no dollar 
   assert.deepEqual(lastTurnEnded(events).usage, tokens);
 });
 
-test("PiEngine: each call is billed or not by the login it ran on, not the login at the Turn's end", async () => {
-  const pi = piEngineOn([], { model: { cost: PRICES }, subscription: true });
+test("PiHarness: each call is billed or not by the login it ran on, not the login at the Turn's end", async () => {
+  const pi = piHarnessOn([], { model: { cost: PRICES }, subscription: true });
   pi.faux.setResponses([
     fauxAssistantMessage([fauxToolCall("bash", { command: "echo hi" })], { stopReason: "toolUse" }),
     async () => {
@@ -121,7 +121,7 @@ test("PiEngine: each call is billed or not by the login it ran on, not the login
       return fauxAssistantMessage("done");
     },
   ]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("look around");
   const events = await readTurns(session, 1);
   await session.close();
@@ -131,10 +131,10 @@ test("PiEngine: each call is billed or not by the login it ran on, not the login
   assert.equal(lastTurnEnded(events).usage?.costUsd, second.cost.total);
 });
 
-test("PiEngine: a Turn ends with how full Pi's context is, against Pi's own limit for the model", async () => {
+test("PiHarness: a Turn ends with how full Pi's context is, against Pi's own limit for the model", async () => {
   const contextWindow = 20_000;
-  const pi = piEngineOn([fauxAssistantMessage("hi")], { model: { contextWindow } });
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn([fauxAssistantMessage("hi")], { model: { contextWindow } });
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hello");
   const events = await readTurns(session, 1);
   await session.close();
@@ -145,12 +145,12 @@ test("PiEngine: a Turn ends with how full Pi's context is, against Pi's own limi
   assert.equal(lastTurnEnded(events).contextPercentage, expected);
 });
 
-test("PiEngine: a compaction after Pi's run is reported inside that Turn, and its Usage is the Turn's", async () => {
+test("PiHarness: a compaction after Pi's run is reported inside that Turn, and its Usage is the Turn's", async () => {
   compactAbove3000Tokens();
   try {
     const model = filledByABigReply();
-    const pi = piEngineOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW, cost: PRICES } });
-    const session = await pi.engine.open(openOptions(pi.projectDir));
+    const pi = piHarnessOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW, cost: PRICES } });
+    const session = await pi.harness.open(openOptions(pi.projectDir));
     session.send("hello");
     session.send("big reply please");
     const events = await readTurns(session, 2);
@@ -160,7 +160,7 @@ test("PiEngine: a compaction after Pi's run is reported inside that Turn, and it
     const [compaction] = compactions(pi.projectDir, id);
     assert.ok(compaction?.usage, "Pi compacted, with a model call of its own");
     const secondTurn = events.slice(events.findLastIndex((e) => e.type === "turn_started"));
-    const compacted = secondTurn.find((e) => e.type === "compacted") as Extract<EngineEvent, { type: "compacted" }>;
+    const compacted = secondTurn.find((e) => e.type === "compacted") as Extract<HarnessEvent, { type: "compacted" }>;
     assert.deepEqual(
       secondTurn.map((e) => e.type),
       ["turn_started", "assistant_text", "compacting", "compacted", "turn_ended"],
@@ -179,19 +179,19 @@ test("PiEngine: a compaction after Pi's run is reported inside that Turn, and it
   }
 });
 
-test("PiEngine: a compaction Pi runs before its first model call is inside the Turn, which still ends with a reading", async () => {
+test("PiHarness: a compaction Pi runs before its first model call is inside the Turn, which still ends with a reading", async () => {
   writePiSettings({ compaction: { enabled: false } });
   try {
     const model = filledByABigReply();
-    const pi = piEngineOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW } });
-    const first = await pi.engine.open(openOptions(pi.projectDir));
+    const pi = piHarnessOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW } });
+    const first = await pi.harness.open(openOptions(pi.projectDir));
     first.send("hello");
     first.send("big reply please");
     const id = conversationId(await readTurns(first, 2));
     await first.close();
 
     compactAbove3000Tokens();
-    const session = await pi.engine.open({ ...openOptions(pi.projectDir), resume: id });
+    const session = await pi.harness.open({ ...openOptions(pi.projectDir), resume: id });
     session.send("and now?");
     const events = await readTurns(session, 1);
     await session.close();
@@ -206,7 +206,7 @@ test("PiEngine: a compaction Pi runs before its first model call is inside the T
   }
 });
 
-test("PiEngine: a compaction Pi runs between two model calls of one run is inside that Turn", async () => {
+test("PiHarness: a compaction Pi runs between two model calls of one run is inside that Turn", async () => {
   compactAbove3000Tokens();
   try {
     const model = answeringByPrompt((prompt) =>
@@ -219,8 +219,8 @@ test("PiEngine: a compaction Pi runs between two model calls of one run is insid
       fauxAssistantMessage([fauxToolCall("bash", { command: "seq 1 4000" }, { id: "call-1" })], { stopReason: "toolUse" }),
       ...model.steps,
     ];
-    const pi = piEngineOn(steps, { model: { contextWindow: COMPACTING_WINDOW } });
-    const session = await pi.engine.open(openOptions(pi.projectDir));
+    const pi = piHarnessOn(steps, { model: { contextWindow: COMPACTING_WINDOW } });
+    const session = await pi.harness.open(openOptions(pi.projectDir));
     session.send("hello");
     session.send("list some numbers");
     const events = await readTurns(session, 2);
@@ -242,7 +242,7 @@ test("PiEngine: a compaction Pi runs between two model calls of one run is insid
   }
 });
 
-test("PiEngine: a compaction that fails is said on the phone as a status, and the Turn still ends", async () => {
+test("PiHarness: a compaction that fails is said on the phone as a status, and the Turn still ends", async () => {
   compactAbove3000Tokens();
   try {
     const model = answeringByPrompt((prompt) =>
@@ -252,8 +252,8 @@ test("PiEngine: a compaction that fails is said on the phone as a status, and th
           ? fauxAssistantMessage("word ".repeat(3_000))
           : fauxAssistantMessage("ok"),
     );
-    const pi = piEngineOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW } });
-    const session = await pi.engine.open(openOptions(pi.projectDir));
+    const pi = piHarnessOn(model.steps, { model: { contextWindow: COMPACTING_WINDOW } });
+    const session = await pi.harness.open(openOptions(pi.projectDir));
     session.send("hello");
     session.send("big reply please");
     const events = await readTurns(session, 2);
@@ -264,7 +264,7 @@ test("PiEngine: a compaction that fails is said on the phone as a status, and th
       secondTurn.map((e) => e.type),
       ["turn_started", "assistant_text", "compacting", "status", "turn_ended"],
     );
-    const status = secondTurn[3] as Extract<EngineEvent, { type: "status" }>;
+    const status = secondTurn[3] as Extract<HarnessEvent, { type: "status" }>;
     assert.match(status.text, /compaction failed.*summary model overloaded/i);
   } finally {
     writePiSettings({});

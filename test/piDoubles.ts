@@ -21,8 +21,8 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { fileURLToPath } from "node:url";
 
-import { PiEngine } from "../src/engine/pi/adapter.ts";
-import type { CommandResult, RunCommand } from "../src/engine/pi/awsAuthRefresh.ts";
+import { PiHarness } from "../src/harness/pi/adapter.ts";
+import type { CommandResult, RunCommand } from "../src/harness/pi/awsAuthRefresh.ts";
 import type { PiProviderConfig } from "../src/provider.ts";
 
 // Keeps every test off the developer's own ~/.pi.
@@ -49,14 +49,14 @@ export function freshProjectDir(): string {
   return mkdtempSync(join(tmpdir(), "pi-project-"));
 }
 
-export interface PiTestEngine {
-  engine: PiEngine;
+export interface PiTestHarness {
+  harness: PiHarness;
   faux: FauxProviderHandle;
   projectDir: string;
   runtime(): ModelRuntime;
 }
 
-export function piEngineOn(
+export function piHarnessOn(
   responses: FauxResponseStep[],
   options: {
     piProvider?: string;
@@ -76,7 +76,7 @@ export function piEngineOn(
     /** One total per model call. Calls past the end report the faux provider's own estimate. */
     contextTokens?: number[];
   } = {},
-): PiTestEngine {
+): PiTestHarness {
   const faux = fauxProvider({
     provider: options.piProvider ?? "anthropic",
     models: [{ id: FAUX_MODEL, ...options.model }, ...(options.otherModels ?? [])],
@@ -84,7 +84,7 @@ export function piEngineOn(
   faux.setResponses(responses);
   const projectDir = options.projectDir ?? freshProjectDir();
   let runtime: ModelRuntime | undefined;
-  const engine = new PiEngine({
+  const harness = new PiHarness({
     provider: options.provider ?? { type: "anthropic", model: FAUX_MODEL },
     projectDir,
     homeDir: options.homeDir ?? freshProjectDir(),
@@ -117,7 +117,7 @@ export function piEngineOn(
     },
   });
   return {
-    engine,
+    harness,
     faux,
     projectDir,
     runtime: () => {

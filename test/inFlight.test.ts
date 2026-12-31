@@ -236,7 +236,7 @@ test("the cursor survives a restart", async () => {
   assert.equal(ledger.cursor, "c-99");
 });
 
-test("a Steer the Engine refused is withdrawn but stays held, for the caller to hand back", async () => {
+test("a Steer the Harness refused is withdrawn but stays held, for the caller to hand back", async () => {
   const { ledger, relay, emitted } = makeLedger();
   const late = cmd("arrived just as the Turn ended");
 

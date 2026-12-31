@@ -5,22 +5,22 @@ import { after, before, test } from "node:test";
 
 import { fauxAssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai";
 
-import type { EngineAnswer, EngineEvent, EngineSession } from "../src/engine/types.ts";
+import type { HarnessAnswer, HarnessEvent, HarnessSession } from "../src/harness/types.ts";
 import { maybeSubmitAutoCompact } from "../src/session/loop.ts";
 import { runTurn } from "../src/session/turn.ts";
-import { cmd, makeTurnHarness, until } from "./doubles.ts";
-import { answeringByPrompt, FAUX_MODEL, freshProjectDir, piEngineOn, writePiSettings } from "./piDoubles.ts";
+import { cmd, makeTurnRig, until } from "./doubles.ts";
+import { answeringByPrompt, FAUX_MODEL, freshProjectDir, piHarnessOn, writePiSettings } from "./piDoubles.ts";
 
 // Pi keeps the last 20,000 tokens out of a compaction by default, more than any of these Conversations holds.
 before(() => writePiSettings({ compaction: { enabled: false, keepRecentTokens: 300 } }));
 after(() => writePiSettings({}));
 
-type Menu = Extract<EngineEvent, { type: "menu" }>;
+type Menu = Extract<HarnessEvent, { type: "menu" }>;
 
 function openOptions(projectDir: string) {
   return {
     projectDir,
-    onQuestion: () => new Promise<EngineAnswer>(() => undefined),
+    onQuestion: () => new Promise<HarnessAnswer>(() => undefined),
   };
 }
 
@@ -42,14 +42,14 @@ function writePromptTemplate(
   writeFileSync(join(dir, `${name}.md`), `---\ndescription: ${description}\n${hint}---\n${body}\n`);
 }
 
-async function firstMenu(session: EngineSession): Promise<Menu> {
+async function firstMenu(session: HarnessSession): Promise<Menu> {
   for await (const event of session.events) if (event.type === "menu") return event;
   throw new Error("no menu");
 }
 
-test("PiEngine: the menu lists Pi's Skills and prompt templates, the project's and user's .claude/skills, /compact and /clear", async () => {
+test("PiHarness: the menu lists Pi's Skills and prompt templates, the project's and user's .claude/skills, /compact and /clear", async () => {
   const homeDir = freshProjectDir();
-  const pi = piEngineOn([], { homeDir });
+  const pi = piHarnessOn([], { homeDir });
   writeSkill(join(pi.projectDir, ".pi", "skills"), "pi-own", "Pi's own skill");
   writeSkill(join(pi.projectDir, ".claude", "skills"), "project-claude", "A project Claude skill");
   writeSkill(join(homeDir, ".claude", "skills"), "user-claude", "A user Claude skill");
@@ -58,7 +58,7 @@ test("PiEngine: the menu lists Pi's Skills and prompt templates, the project's a
   writeSkill(join(homeDir, ".claude", "skills"), "shared", "The user Claude copy");
   writePromptTemplate(pi.projectDir, "review", "Review a file", "Review $1 carefully.", "<file>");
 
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   const menu = await firstMenu(session);
   await session.close();
 
@@ -84,14 +84,14 @@ test("PiEngine: the menu lists Pi's Skills and prompt templates, the project's a
   );
 });
 
-test("PiEngine: a Skill from .claude/skills and a prompt template invoked from the phone run on Pi, expanded", async () => {
+test("PiHarness: a Skill from .claude/skills and a prompt template invoked from the phone run on Pi, expanded", async () => {
   const homeDir = freshProjectDir();
   const model = answeringByPrompt(() => fauxAssistantMessage("done"));
-  const pi = piEngineOn(model.steps, { homeDir });
+  const pi = piHarnessOn(model.steps, { homeDir });
   writeSkill(join(homeDir, ".claude", "skills"), "greet", "Greets", "Say the secret word PINEAPPLE.");
   writePromptTemplate(pi.projectDir, "review", "Review a file", "Review $1 carefully.");
 
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("/skill:greet to Bob");
   session.send("/review src/main.ts");
   let ended = 0;
@@ -103,8 +103,8 @@ test("PiEngine: a Skill from .claude/skills and a prompt template invoked from t
   assert.equal(model.prompts[1], "Review src/main.ts carefully.");
 });
 
-async function readTurns(session: EngineSession, count: number): Promise<EngineEvent[]> {
-  const events: EngineEvent[] = [];
+async function readTurns(session: HarnessSession, count: number): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
   let ended = 0;
   for await (const event of session.events) {
     events.push(event);
@@ -113,7 +113,7 @@ async function readTurns(session: EngineSession, count: number): Promise<EngineE
   throw new Error(`event stream ended after ${JSON.stringify(events)}`);
 }
 
-function lastTurn(events: EngineEvent[]): EngineEvent[] {
+function lastTurn(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(events.findLastIndex((e) => e.type === "turn_started"));
 }
 
@@ -122,7 +122,7 @@ const summarising = () =>
     prompt.includes("checkpoint") ? fauxAssistantMessage("## Goal\nchatted") : fauxAssistantMessage("ok ".repeat(200)),
   );
 
-test("PiEngine: /compact on Bedrock sends the summary request with the configured guardrail", async () => {
+test("PiHarness: /compact on Bedrock sends the summary request with the configured guardrail", async () => {
   const summaryRequests: unknown[] = [];
   const step: FauxResponseStep = async (context, options, _state, model) => {
     const user = context.messages.filter((m) => m.role === "user").at(-1);
@@ -134,14 +134,14 @@ test("PiEngine: /compact on Bedrock sends the summary request with the configure
     }
     return fauxAssistantMessage("ok ".repeat(200));
   };
-  const pi = piEngineOn(
+  const pi = piHarnessOn(
     Array.from({ length: 20 }, () => step),
     {
       piProvider: "amazon-bedrock",
       provider: { type: "bedrock", model: FAUX_MODEL, guardrail: { identifier: "gr-abc123", version: "DRAFT" } },
     },
   );
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hello");
   session.send("and again");
   session.send("/compact");
@@ -153,10 +153,10 @@ test("PiEngine: /compact on Bedrock sends the summary request with the configure
   ]);
 });
 
-test("PiEngine: /compact runs Pi's own compaction as a Turn of its own, with its Usage", async () => {
+test("PiHarness: /compact runs Pi's own compaction as a Turn of its own, with its Usage", async () => {
   const model = summarising();
-  const pi = piEngineOn(model.steps);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn(model.steps);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hello");
   session.send("and again");
   session.send("/compact keep the greetings");
@@ -170,18 +170,18 @@ test("PiEngine: /compact runs Pi's own compaction as a Turn of its own, with its
   );
   assert.deepEqual(turn[0], { type: "turn_started", cause: "command" });
   assert.deepEqual(turn[1], { type: "compacting", trigger: "manual" });
-  const compacted = turn[2] as Extract<EngineEvent, { type: "compacted" }>;
+  const compacted = turn[2] as Extract<HarnessEvent, { type: "compacted" }>;
   assert.ok(compacted.preTokens! > compacted.postTokens!, JSON.stringify(compacted));
-  const ended = turn[3] as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = turn[3] as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "success");
   assert.ok(ended.usage && ended.usage.inputTokens > 0, "the summary call's Usage is the Turn's");
   assert.equal(ended.contextPercentage, undefined, "Pi has no reading right after a compaction");
   assert.match(model.prompts.at(-1)!, /keep the greetings/);
 });
 
-test("PiEngine: /compact on a Conversation too small to compact ends in an error, said once", async () => {
-  const pi = piEngineOn([]);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+test("PiHarness: /compact on a Conversation too small to compact ends in an error, said once", async () => {
+  const pi = piHarnessOn([]);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("/compact");
   const events = await readTurns(session, 1);
   await session.close();
@@ -191,13 +191,13 @@ test("PiEngine: /compact on a Conversation too small to compact ends in an error
     turn.map((e) => e.type),
     ["turn_started", "compacting", "status", "turn_ended"],
   );
-  assert.match((turn[2] as Extract<EngineEvent, { type: "status" }>).text, /Nothing to compact/);
-  const ended = turn[3] as Extract<EngineEvent, { type: "turn_ended" }>;
+  assert.match((turn[2] as Extract<HarnessEvent, { type: "status" }>).text, /Nothing to compact/);
+  const ended = turn[3] as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "error");
   assert.equal(ended.errors, undefined, "the status already said why");
 });
 
-test("PiEngine: a Stop during /compact ends its Turn stopped, and the next Command still runs", async () => {
+test("PiHarness: a Stop during /compact ends its Turn stopped, and the next Command still runs", async () => {
   let release!: () => void;
   const model = answeringByPrompt((prompt) =>
     prompt.includes("checkpoint")
@@ -211,8 +211,8 @@ test("PiEngine: a Stop during /compact ends its Turn stopped, and the next Comma
       : fauxAssistantMessage("ok ".repeat(200)),
   );
   const summaryAsked = new Promise<void>((resolve) => (release = resolve));
-  const pi = piEngineOn(model.steps);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn(model.steps);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hello");
   session.send("and again");
   session.send("/compact");
@@ -222,7 +222,7 @@ test("PiEngine: a Stop during /compact ends its Turn stopped, and the next Comma
   events.push(...(await readTurns(session, 1)));
   await session.close();
 
-  const ends = events.filter((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>[];
+  const ends = events.filter((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>[];
   assert.deepEqual(
     ends.map((e) => e.outcome),
     ["success", "success", "stopped", "success"],
@@ -233,7 +233,7 @@ test("PiEngine: a Stop during /compact ends its Turn stopped, and the next Comma
   );
 });
 
-test("PiEngine: a Stop sent the moment /compact starts still ends its Turn stopped", async () => {
+test("PiHarness: a Stop sent the moment /compact starts still ends its Turn stopped", async () => {
   const model = answeringByPrompt((prompt) =>
     prompt.includes("checkpoint")
       ? (_context, options) =>
@@ -244,8 +244,8 @@ test("PiEngine: a Stop sent the moment /compact starts still ends its Turn stopp
           )
       : fauxAssistantMessage("ok ".repeat(200)),
   );
-  const pi = piEngineOn(model.steps);
-  const session = await pi.engine.open(openOptions(pi.projectDir));
+  const pi = piHarnessOn(model.steps);
+  const session = await pi.harness.open(openOptions(pi.projectDir));
   session.send("hello");
   session.send("and again");
   const events = await readTurns(session, 2);
@@ -254,17 +254,17 @@ test("PiEngine: a Stop sent the moment /compact starts still ends its Turn stopp
   events.push(...(await readTurns(session, 1)));
   await session.close();
 
-  const ends = events.filter((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>[];
+  const ends = events.filter((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>[];
   assert.deepEqual(
     ends.map((e) => e.outcome),
     ["success", "success", "stopped"],
   );
 });
 
-test("PiEngine: Auto-compact, once due, compacts the Pi Conversation through the same Command path as the phone", async () => {
-  const pi = piEngineOn(summarising().steps);
-  const h = await makeTurnHarness({
-    engine: pi.engine,
+test("PiHarness: Auto-compact, once due, compacts the Pi Conversation through the same Command path as the phone", async () => {
+  const pi = piHarnessOn(summarising().steps);
+  const h = await makeTurnRig({
+    harness: pi.harness,
     projectDir: pi.projectDir,
     config: { inactivityCompact: { afterMinutes: 30 } },
   });

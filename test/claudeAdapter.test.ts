@@ -1,24 +1,28 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import type { HookInput, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { HookInput, Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
-import { ClaudeEngine, createClaudeEngine } from "../src/engine/claude/adapter.ts";
+import { ClaudeHarness, type ClaudeHarnessDeps, createClaudeHarness } from "../src/harness/claude/adapter.ts";
 import type { ClaudeProviderConfig } from "../src/provider.ts";
 import type {
   ArchiveFileOutcome,
-  EngineFile,
-  EngineAnswer,
-  EngineEvent,
-  EngineImage,
-  EngineDispatch,
-  EngineQuestion,
-  EngineUsage,
+  HarnessFile,
+  HarnessAnswer,
+  HarnessEvent,
+  HarnessImage,
+  HarnessDispatch,
+  HarnessQuestion,
+  HarnessSetup,
+  HarnessUsage,
   ListSiblingsOutcome,
   SendDispatchOutcome,
   ShowImageOutcome,
-} from "../src/engine/types.ts";
+} from "../src/harness/types.ts";
 import {
   assistantText,
   compactBoundary,
@@ -28,28 +32,29 @@ import {
   result,
   scriptedQuery,
 } from "./claudeDoubles.ts";
-import { claudeHarness } from "./claudeHarness.ts";
-import { runEngineGuaranteeSuite } from "./engineGuaranteeSuite.ts";
-import { reactiveQuery } from "./engineReactiveQuery.ts";
+import { claudeRig } from "./claudeRig.ts";
+import { runHarnessGuaranteeSuite } from "./harnessGuaranteeSuite.ts";
+import { reactiveQuery } from "./harnessReactiveQuery.ts";
+import { putFile } from "./files.ts";
 
 function noQuestionsExpected() {
-  return () => new Promise<EngineAnswer>(() => undefined);
+  return () => new Promise<HarnessAnswer>(() => undefined);
 }
 
-runEngineGuaranteeSuite("ClaudeEngine", claudeHarness);
+runHarnessGuaranteeSuite("ClaudeHarness", claudeRig);
 
-test("ClaudeEngine: keeps its own memory rather than taking the Connector's", () => {
-  assert.equal(claudeHarness.makeSimpleEngine().capabilities.memory, false);
+test("ClaudeHarness: keeps its own memory rather than taking the Connector's", () => {
+  assert.equal(claudeRig.makeSimpleHarness().capabilities.memory, false);
 });
 
 const TIMED_OUT = Symbol("timed out");
 
 async function collect(
-  iterator: AsyncIterator<EngineEvent>,
-  predicate: (e: EngineEvent) => boolean,
+  iterator: AsyncIterator<HarnessEvent>,
+  predicate: (e: HarnessEvent) => boolean,
   timeoutMs = 2000,
-): Promise<EngineEvent[]> {
-  const collected: EngineEvent[] = [];
+): Promise<HarnessEvent[]> {
+  const collected: HarnessEvent[] = [];
   for (;;) {
     const raced = await Promise.race([
       iterator.next(),
@@ -64,55 +69,55 @@ async function collect(
 
 // --- Translation tests: existing scripted Claude messages -> neutral events -
 
-test("ClaudeEngine: the context percentage is stamped on turn_ended and on a compaction", async () => {
+test("ClaudeHarness: the context percentage is stamped on turn_ended and on a compaction", async () => {
   const { query } = scriptedQuery([init(), compactBoundary(), result()], { contextPercentages: [55, 77] });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("/compact");
   const events = await collect(it, (e) => e.type === "turn_ended");
 
-  const compacted = events.find((e) => e.type === "compacted") as Extract<EngineEvent, { type: "compacted" }>;
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const compacted = events.find((e) => e.type === "compacted") as Extract<HarnessEvent, { type: "compacted" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(compacted.contextPercentage, 55);
   assert.equal(ended.contextPercentage, 77);
   await session.close();
 });
 
-test("ClaudeEngine: a subprocess dying mid-Turn still ends it, with the failure reported once", async () => {
+test("ClaudeHarness: a subprocess dying mid-Turn still ends it, with the failure reported once", async () => {
   const { query } = scriptedQuery([init(), assistantText("working"), result()], {
     throwAfter: { count: 2, error: new Error("subprocess exited") },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const events = await collect(it, (e) => e.type === "turn_ended");
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "error");
   assert.deepEqual(ended.errors, ["subprocess exited"]);
   await session.close();
 });
 
-test("ClaudeEngine: an [ede_diagnostic]-tagged throw is suppressed, not reported as an error", async () => {
+test("ClaudeHarness: an [ede_diagnostic]-tagged throw is suppressed, not reported as an error", async () => {
   const { query } = scriptedQuery([init(), assistantText("working"), result()], {
     throwAfter: {
       count: 2,
       error: new Error("[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"),
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const events = await collect(it, (e) => e.type === "turn_ended");
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "success");
   assert.equal(ended.errors, undefined);
   await session.close();
 });
 
-test("ClaudeEngine: a duplicate error after an already-reported result is suppressed", async () => {
+test("ClaudeHarness: a duplicate error after an already-reported result is suppressed", async () => {
   const { query } = scriptedQuery(
     [init(), assistantText("working"), result(), assistantText("should not appear"), result("error_during_execution")],
     {
@@ -123,15 +128,15 @@ test("ClaudeEngine: a duplicate error after an already-reported result is suppre
       },
     },
   );
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const events = await collect(it, (e) => e.type === "turn_ended");
   assert.equal(events.filter((e) => e.type === "turn_ended").length, 1, "only the first result's outcome is reported");
 });
 
-test("ClaudeEngine: the Question callback replaces the question tool's tool-call event", async () => {
+test("ClaudeHarness: the Question callback replaces the question tool's tool-call event", async () => {
   const toolUseId = "toolu_q1";
   const questionInput = {
     questions: [{ question: "Which approach?", options: [{ label: "A" }, { label: "B" }], multiSelect: false }],
@@ -142,12 +147,12 @@ test("ClaudeEngine: the Question callback replaces the question tool's tool-call
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({
+  const harness = new ClaudeHarness({
     query,
     env: {},
   });
-  let receivedQuestion: EngineQuestion | undefined;
-  const session = await engine.open({
+  let receivedQuestion: HarnessQuestion | undefined;
+  const session = await harness.open({
     projectDir: "/tmp/x",
     onQuestion: async (q) => {
       receivedQuestion = q;
@@ -173,7 +178,7 @@ test("ClaudeEngine: the Question callback replaces the question tool's tool-call
   await session.close();
 });
 
-test("ClaudeEngine: an assistant message's AskUserQuestion tool_use produces no tool_use event", async () => {
+test("ClaudeHarness: an assistant message's AskUserQuestion tool_use produces no tool_use event", async () => {
   const toolUseId = "toolu_q1";
   const { query } = scriptedQuery([
     init(),
@@ -186,8 +191,8 @@ test("ClaudeEngine: an assistant message's AskUserQuestion tool_use produces no 
     } as unknown as Parameters<typeof scriptedQuery>[0][number],
     result(),
   ]);
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({
     projectDir: "/tmp/x",
     onQuestion: async () => ({ answers: {} }),
   });
@@ -206,7 +211,7 @@ test("ClaudeEngine: an assistant message's AskUserQuestion tool_use produces no 
  * the same protocol the real CLI speaks to it.
  */
 async function openWithShowImage(
-  onShowImage: (image: EngineImage, signal: AbortSignal) => Promise<ShowImageOutcome>,
+  onShowImage: (image: HarnessImage, signal: AbortSignal) => Promise<ShowImageOutcome>,
 ): Promise<{ client: Client; close(): Promise<void> }> {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init()], {
@@ -214,8 +219,8 @@ async function openWithShowImage(
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), onShowImage });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), onShowImage });
   const it = session.events[Symbol.asyncIterator]();
   session.send("show me");
   await collect(it, (e) => e.type === "turn_started");
@@ -230,15 +235,15 @@ async function openWithShowImage(
   };
 }
 
-test("ClaudeEngine: show_image is registered, and a call reaches onShowImage with its tool-use id", async () => {
-  let received: EngineImage | undefined;
+test("ClaudeHarness: show_image is registered, and a call reaches onShowImage with its tool-use id", async () => {
+  let received: HarnessImage | undefined;
   const { client, close } = await openWithShowImage(async (image) => {
     received = image;
     return { shown: true };
   });
 
   const { tools } = await client.listTools();
-  assert.ok(tools.some((t) => t.name === "show_image"), "show_image is offered to the Engine");
+  assert.ok(tools.some((t) => t.name === "show_image"), "show_image is offered to the Harness");
 
   const result = await client.callTool({
     name: "show_image",
@@ -252,7 +257,7 @@ test("ClaudeEngine: show_image is registered, and a call reaches onShowImage wit
   await close();
 });
 
-test("ClaudeEngine: a show_image that fails comes back to the Engine as an error carrying the reason", async () => {
+test("ClaudeHarness: a show_image that fails comes back to the Harness as an error carrying the reason", async () => {
   const { client, close } = await openWithShowImage(async () => ({ shown: false, reason: "not a PNG" }));
 
   const result = await client.callTool({
@@ -266,7 +271,7 @@ test("ClaudeEngine: a show_image that fails comes back to the Engine as an error
   await close();
 });
 
-test("ClaudeEngine: a show_image call with no tool-use id is refused before it reaches onShowImage", async () => {
+test("ClaudeHarness: a show_image call with no tool-use id is refused before it reaches onShowImage", async () => {
   let called = false;
   const { client, close } = await openWithShowImage(async () => {
     called = true;
@@ -280,15 +285,15 @@ test("ClaudeEngine: a show_image call with no tool-use id is refused before it r
   await close();
 });
 
-test("ClaudeEngine: a session opened without onShowImage offers no show_image tool", async () => {
+test("ClaudeHarness: a session opened without onShowImage offers no show_image tool", async () => {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init()], {
     onOptions: (options) => {
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello");
   await collect(it, (e) => e.type === "turn_started");
@@ -299,15 +304,15 @@ test("ClaudeEngine: a session opened without onShowImage offers no show_image to
 
 // --- The PreCompact hook translates to "compacting" -------------------------
 
-test("ClaudeEngine: an automatic PreCompact fires \"compacting\", a manual one does not", async () => {
+test("ClaudeHarness: an automatic PreCompact fires \"compacting\", a manual one does not", async () => {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init(), compactBoundary(), result()], {
     onOptions: (options) => {
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("/compact");
   await collect(it, (e) => e.type === "turn_started");
@@ -324,26 +329,26 @@ test("ClaudeEngine: an automatic PreCompact fires \"compacting\", a manual one d
 
 // --- Resume, and Turns that can never run ----------------------------------
 
-test("ClaudeEngine: open({ resume }) resumes that Conversation on the very first query", async () => {
+test("ClaudeHarness: open({ resume }) resumes that Conversation on the very first query", async () => {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init("sdk-prev"), result()], {
     onOptions: (options) => {
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", resume: "sdk-prev", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", resume: "sdk-prev", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello again");
   const events = await collect(it, (e) => e.type === "turn_ended");
 
   assert.equal(capturedOptions?.resume, "sdk-prev");
-  const conversation = events.find((e) => e.type === "conversation") as Extract<EngineEvent, { type: "conversation" }>;
+  const conversation = events.find((e) => e.type === "conversation") as Extract<HarnessEvent, { type: "conversation" }>;
   assert.deepEqual(conversation, { type: "conversation", id: "sdk-prev", resumed: true });
   await session.close();
 });
 
-test("ClaudeEngine: a resume the CLI no longer has opens fresh instead of resuming it, and is reported as lost", async () => {
+test("ClaudeHarness: a resume the CLI no longer has opens fresh instead of resuming it, and is reported as lost", async () => {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init("sdk-fresh"), result()], {
     onOptions: (options) => {
@@ -351,7 +356,7 @@ test("ClaudeEngine: a resume the CLI no longer has opens fresh instead of resumi
     },
   });
   const checked: [string, string][] = [];
-  const engine = new ClaudeEngine({
+  const harness = new ClaudeHarness({
     query,
     env: {},
     sessionExists: async (id, dir) => {
@@ -359,19 +364,19 @@ test("ClaudeEngine: a resume the CLI no longer has opens fresh instead of resumi
       return false;
     },
   });
-  const session = await engine.open({ projectDir: "/tmp/x", resume: "sdk-gone", onQuestion: noQuestionsExpected() });
+  const session = await harness.open({ projectDir: "/tmp/x", resume: "sdk-gone", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello again");
   const events = await collect(it, (e) => e.type === "turn_ended");
 
   assert.deepEqual(checked, [["sdk-gone", "/tmp/x"]]);
   assert.equal(capturedOptions?.resume, undefined);
-  const conversation = events.find((e) => e.type === "conversation") as Extract<EngineEvent, { type: "conversation" }>;
+  const conversation = events.find((e) => e.type === "conversation") as Extract<HarnessEvent, { type: "conversation" }>;
   assert.deepEqual(conversation, { type: "conversation", id: "sdk-fresh", resumed: false, lostPrevious: true });
   await session.close();
 });
 
-test("ClaudeEngine: a resume the CLI itself rejects fails that Turn, and the next Command opens fresh and reports it lost", async () => {
+test("ClaudeHarness: a resume the CLI itself rejects fails that Turn, and the next Command opens fresh and reports it lost", async () => {
   const rejected = {
     ...result("error_during_execution"),
     errors: ["No conversation found with session ID: sdk-gone"],
@@ -382,8 +387,8 @@ test("ClaudeEngine: a resume the CLI itself rejects fails that Turn, and the nex
     options.push(args.options ?? {});
     return queries[options.length - 1](args);
   };
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", resume: "sdk-gone", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", resume: "sdk-gone", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const first = await collect(it, (e) => e.type === "turn_ended");
@@ -391,7 +396,7 @@ test("ClaudeEngine: a resume the CLI itself rejects fails that Turn, and the nex
   session.send("second");
   const second = await collect(it, (e) => e.type === "turn_ended");
 
-  assert.equal((first.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "error");
+  assert.equal((first.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "error");
   assert.deepEqual(
     options.map((o) => o.resume),
     ["sdk-gone", undefined],
@@ -401,21 +406,21 @@ test("ClaudeEngine: a resume the CLI itself rejects fails that Turn, and the nex
   await session.close();
 });
 
-test("ClaudeEngine: a failed existence check still resumes, rather than discarding a Conversation that may be there", async () => {
+test("ClaudeHarness: a failed existence check still resumes, rather than discarding a Conversation that may be there", async () => {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init("sdk-prev"), result()], {
     onOptions: (options) => {
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({
+  const harness = new ClaudeHarness({
     query,
     env: {},
     sessionExists: async () => {
       throw new Error("EACCES");
     },
   });
-  const session = await engine.open({ projectDir: "/tmp/x", resume: "sdk-prev", onQuestion: noQuestionsExpected() });
+  const session = await harness.open({ projectDir: "/tmp/x", resume: "sdk-prev", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello again");
   await collect(it, (e) => e.type === "turn_ended");
@@ -424,15 +429,15 @@ test("ClaudeEngine: a failed existence check still resumes, rather than discardi
   await session.close();
 });
 
-test("ClaudeEngine: a Conversation id that changes mid-session is announced again, so it can be persisted", async () => {
+test("ClaudeHarness: a Conversation id that changes mid-session is announced again, so it can be persisted", async () => {
   const query = reactiveQuery({
     subTurns: [
       [init("sdk-1"), assistantText("first"), result()],
       [init("sdk-2"), assistantText("second"), result()],
     ],
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const first = await collect(it, (e) => e.type === "turn_ended");
@@ -444,11 +449,11 @@ test("ClaudeEngine: a Conversation id that changes mid-session is announced agai
   await session.close();
 });
 
-function usageOf(events: EngineEvent[]): EngineUsage | undefined {
-  return (events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>).usage;
+function usageOf(events: HarnessEvent[]): HarnessUsage | undefined {
+  return (events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>).usage;
 }
 
-test("ClaudeEngine: a later Turn in the same query reports only what it added, not the query's running total", async () => {
+test("ClaudeHarness: a later Turn in the same query reports only what it added, not the query's running total", async () => {
   const query = reactiveQuery({
     subTurns: [
       [
@@ -471,8 +476,8 @@ test("ClaudeEngine: a later Turn in the same query reports only what it added, n
       ],
     ],
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const first = await collect(it, (e) => e.type === "turn_ended");
@@ -496,7 +501,7 @@ test("ClaudeEngine: a later Turn in the same query reports only what it added, n
   await session.close();
 });
 
-test("ClaudeEngine: a Turn's Usage counts every model it called, subagents and compaction included", async () => {
+test("ClaudeHarness: a Turn's Usage counts every model it called, subagents and compaction included", async () => {
   const { query } = scriptedQuery([
     init(),
     result("success", {
@@ -510,8 +515,8 @@ test("ClaudeEngine: a Turn's Usage counts every model it called, subagents and c
       },
     }),
   ]);
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const events = await collect(it, (e) => e.type === "turn_ended");
@@ -526,7 +531,7 @@ test("ClaudeEngine: a Turn's Usage counts every model it called, subagents and c
   await session.close();
 });
 
-test("ClaudeEngine: a running total that falls (a /clear restarts it) reports the whole new figure as the Turn's Usage", async () => {
+test("ClaudeHarness: a running total that falls (a /clear restarts it) reports the whole new figure as the Turn's Usage", async () => {
   const query = reactiveQuery({
     subTurns: [
       [
@@ -547,8 +552,8 @@ test("ClaudeEngine: a running total that falls (a /clear restarts it) reports th
       ],
     ],
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_ended");
@@ -565,7 +570,7 @@ test("ClaudeEngine: a running total that falls (a /clear restarts it) reports th
   await session.close();
 });
 
-test("ClaudeEngine: a Turn that added nothing reports nothing, even when the models come back in another order", async () => {
+test("ClaudeHarness: a Turn that added nothing reports nothing, even when the models come back in another order", async () => {
   const a = { inputTokens: 10, outputTokens: 10, cacheReadInputTokens: 10, cacheCreationInputTokens: 10, costUSD: 0.1 };
   const b = { inputTokens: 20, outputTokens: 20, cacheReadInputTokens: 20, cacheCreationInputTokens: 20, costUSD: 0.2 };
   const c = { inputTokens: 30, outputTokens: 30, cacheReadInputTokens: 30, cacheCreationInputTokens: 30, costUSD: 0.3 };
@@ -577,8 +582,8 @@ test("ClaudeEngine: a Turn that added nothing reports nothing, even when the mod
       [init(), result("success", { modelUsage: { c, b, a } })],
     ],
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_ended");
@@ -595,7 +600,7 @@ test("ClaudeEngine: a Turn that added nothing reports nothing, even when the mod
   await session.close();
 });
 
-test("ClaudeEngine: a fresh query's first Turn reports its whole running total, whatever the last query reached", async () => {
+test("ClaudeHarness: a fresh query's first Turn reports its whole running total, whatever the last query reached", async () => {
   const firstQuery = scriptedQuery([
     init(),
     result("success", {
@@ -616,8 +621,8 @@ test("ClaudeEngine: a fresh query's first Turn reports its whole running total, 
   ]).query;
   let calls = 0;
   const query: typeof firstQuery = (args) => (calls++ === 0 ? firstQuery : secondQuery)(args);
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_ended");
@@ -638,7 +643,7 @@ test("ClaudeEngine: a fresh query's first Turn reports its whole running total, 
   await session.close();
 });
 
-test("ClaudeEngine: a Command pushed into a query that then dies still gets its Turn, ended as an error", async () => {
+test("ClaudeHarness: a Command pushed into a query that then dies still gets its Turn, ended as an error", async () => {
   let releaseDeath: () => void = () => undefined;
   const deathGate = new Promise<void>((resolve) => {
     releaseDeath = resolve;
@@ -651,8 +656,8 @@ test("ClaudeEngine: a Command pushed into a query that then dies still gets its 
       throw new Error("subprocess exited");
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_ended");
@@ -665,28 +670,28 @@ test("ClaudeEngine: a Command pushed into a query that then dies still gets its 
 
   const started = events.filter((e) => e.type === "turn_started");
   assert.deepEqual(started, [{ type: "turn_started", cause: "command" }]);
-  const ended = events.find((e) => e.type === "turn_ended") as Extract<EngineEvent, { type: "turn_ended" }>;
+  const ended = events.find((e) => e.type === "turn_ended") as Extract<HarnessEvent, { type: "turn_ended" }>;
   assert.equal(ended.outcome, "error");
   assert.deepEqual(ended.errors, ["subprocess exited"]);
   await session.close();
 });
 
-test("ClaudeEngine: a query dying between Turns, with nothing queued, starts no Turn of its own", async () => {
+test("ClaudeHarness: a query dying between Turns, with nothing queued, starts no Turn of its own", async () => {
   const marker = { type: "rate_limit_event" } as unknown as Parameters<typeof scriptedQuery>[0][number];
   const { query } = scriptedQuery([init(), result(), marker], {
     onYield: async (message) => {
       if (message === marker) throw new Error("subprocess exited");
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_ended");
   await new Promise((resolve) => setTimeout(resolve, 50));
   void session.close();
 
-  const rest: EngineEvent[] = [];
+  const rest: HarnessEvent[] = [];
   for (;;) {
     const next = await it.next();
     if (next.done) break;
@@ -695,7 +700,7 @@ test("ClaudeEngine: a query dying between Turns, with nothing queued, starts no 
   assert.deepEqual(rest, [], "the old Turn already reported its outcome; nothing was waiting on another");
 });
 
-test("ClaudeEngine: nothing the SDK yields after a Stop is reported, even if its generator keeps going", async () => {
+test("ClaudeHarness: nothing the SDK yields after a Stop is reported, even if its generator keeps going", async () => {
   // Observed in production: a Stop mid-Turn can leave the SDK's generator
   // yielding further messages against an already-torn-down transport instead
   // of ending cleanly. Consuming them forever left the Turn never ending.
@@ -708,35 +713,35 @@ test("ClaudeEngine: nothing the SDK yields after a Stop is reported, even if its
       },
     },
   );
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   stop = () => session.stop();
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   const events = await collect(it, (e) => e.type === "turn_ended");
 
   assert.ok(!events.some((e) => e.type === "assistant_text" && e.text === "should not appear"));
-  assert.equal((events.at(-1) as Extract<EngineEvent, { type: "turn_ended" }>).outcome, "stopped");
+  assert.equal((events.at(-1) as Extract<HarnessEvent, { type: "turn_ended" }>).outcome, "stopped");
   await session.close();
 });
 
 // --- The two Steer orderings the real SDK produces, beyond result-then-init --
 
-function turnBoundaries(events: EngineEvent[]): string[] {
+function turnBoundaries(events: HarnessEvent[]): string[] {
   return events
     .filter((e) => e.type === "turn_started" || e.type === "turn_ended")
     .map((e) => (e.type === "turn_started" ? `started:${e.cause}` : `ended:${e.outcome}`));
 }
 
-test("ClaudeEngine: a Steer confirmed by a fresh init before the truncated Turn reports anything still ends that Turn first", async () => {
+test("ClaudeHarness: a Steer confirmed by a fresh init before the truncated Turn reports anything still ends that Turn first", async () => {
   const query = reactiveQuery({
     subTurns: [
       [init(), assistantText("working")],
       [init("sdk-2"), assistantText("corrected"), result()],
     ],
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_started");
@@ -747,7 +752,7 @@ test("ClaudeEngine: a Steer confirmed by a fresh init before the truncated Turn 
   await session.close();
 });
 
-test("ClaudeEngine: a Local command Steered in and answered inside the running Turn still gets a Turn of its own", async () => {
+test("ClaudeHarness: a Local command Steered in and answered inside the running Turn still gets a Turn of its own", async () => {
   // The CLI answers a Local command itself: no fresh init ever confirms it,
   // just its own output inside whatever Turn is running. Without a Turn of
   // its own, whoever Steered it would wait on one forever.
@@ -763,8 +768,8 @@ test("ClaudeEngine: a Local command Steered in and answered inside the running T
     ],
     hangAfterLast: true,
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
   await collect(it, (e) => e.type === "turn_started");
@@ -779,15 +784,15 @@ test("ClaudeEngine: a Local command Steered in and answered inside the running T
   await session.close();
 });
 
-test("ClaudeEngine: a Steer pending when the query ends cleanly still gets its Turn, ended without an error", async () => {
+test("ClaudeHarness: a Steer pending when the query ends cleanly still gets its Turn, ended without an error", async () => {
   const { query } = scriptedQuery([init(), assistantText("working"), result()], {
     onYield: async (message) => {
       if (message.type === "result") steerNow();
     },
   });
   let steerNow: () => void = () => undefined;
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   steerNow = () => session.steer("a correction");
   const it = session.events[Symbol.asyncIterator]();
   session.send("first");
@@ -805,9 +810,9 @@ const probedMenu = {
   localCommands: [{ name: "compact", description: "compact the conversation", argumentHint: "" }],
 };
 
-test("ClaudeEngine: the menu is published at open, before any Turn runs", async () => {
+test("ClaudeHarness: the menu is published at open, before any Turn runs", async () => {
   const probedDirs: string[] = [];
-  const engine = new ClaudeEngine({
+  const harness = new ClaudeHarness({
     query: scriptedQuery([]).query,
     env: {},
     probeMenu: async (projectDir) => {
@@ -815,7 +820,7 @@ test("ClaudeEngine: the menu is published at open, before any Turn runs", async 
       return probedMenu;
     },
   });
-  const session = await engine.open({ projectDir: "/tmp/probe", onQuestion: noQuestionsExpected() });
+  const session = await harness.open({ projectDir: "/tmp/probe", onQuestion: noQuestionsExpected() });
   const [menu] = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "menu");
 
   assert.deepEqual(menu, { type: "menu", ...probedMenu });
@@ -823,17 +828,17 @@ test("ClaudeEngine: the menu is published at open, before any Turn runs", async 
   await session.close();
 });
 
-test("ClaudeEngine: the menu is refreshed after a Turn's init, and a slower startup probe never overwrites it", async () => {
+test("ClaudeHarness: the menu is refreshed after a Turn's init, and a slower startup probe never overwrites it", async () => {
   let finishProbe: (menu: typeof probedMenu) => void = () => undefined;
   const { query } = scriptedQuery([initWithSkills(["fresh-skill"]), result()], {
     commands: [{ name: "fresh-skill", description: "installed (project)", argumentHint: "" }],
   });
-  const engine = new ClaudeEngine({
+  const harness = new ClaudeHarness({
     query,
     env: {},
     probeMenu: () => new Promise((resolve) => (finishProbe = resolve)),
   });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello");
   const [menu] = (await collect(it, (e) => e.type === "menu")).filter((e) => e.type === "menu");
@@ -845,7 +850,7 @@ test("ClaudeEngine: the menu is refreshed after a Turn's init, and a slower star
 
   finishProbe(probedMenu);
   await session.close();
-  const rest: EngineEvent[] = [];
+  const rest: HarnessEvent[] = [];
   for (let next = await it.next(); !next.done; next = await it.next()) rest.push(next.value);
   assert.ok(!rest.some((e) => e.type === "menu"), `a stale menu was published: ${JSON.stringify(rest)}`);
 });
@@ -853,7 +858,7 @@ test("ClaudeEngine: the menu is refreshed after a Turn's init, and a slower star
 async function optionsOfProbesAndOneTurn(provider: ClaudeProviderConfig): Promise<Options[]> {
   const seen: Options[] = [];
   const { query } = scriptedQuery([initWithSkills([]), result()], { onOptions: (options) => seen.push(options) });
-  const session = await createClaudeEngine(provider, query).open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const session = await createClaudeHarness(provider, query).open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hello");
   await collect(it, (e) => e.type === "turn_ended");
@@ -861,7 +866,7 @@ async function optionsOfProbesAndOneTurn(provider: ClaudeProviderConfig): Promis
   return seen;
 }
 
-test("createClaudeEngine: a configured Claude executable runs both startup probes and every Turn", async () => {
+test("createClaudeHarness: a configured Claude executable runs both startup probes and every Turn", async () => {
   const seen = await optionsOfProbesAndOneTurn({ type: "anthropic", claudeExecutable: "/opt/claude/bin/claude" });
 
   assert.equal(seen.filter((o) => o.systemPrompt === undefined).length, 2, "both startup probes ran");
@@ -869,31 +874,31 @@ test("createClaudeEngine: a configured Claude executable runs both startup probe
   for (const options of seen) assert.equal(options.pathToClaudeCodeExecutable, "/opt/claude/bin/claude");
 });
 
-test("createClaudeEngine: without a Claude executable, no query names one", async () => {
+test("createClaudeHarness: without a Claude executable, no query names one", async () => {
   const seen = await optionsOfProbesAndOneTurn({ type: "anthropic" });
 
   assert.equal(seen.length, 3);
   for (const options of seen) assert.equal("pathToClaudeCodeExecutable" in options, false);
 });
 
-test("ClaudeEngine: a startup probe that fails leaves the menu for the first Turn to fill", async () => {
-  const engine = new ClaudeEngine({
+test("ClaudeHarness: a startup probe that fails leaves the menu for the first Turn to fill", async () => {
+  const harness = new ClaudeHarness({
     query: scriptedQuery([]).query,
     env: {},
     probeMenu: async () => {
       throw new Error("no CLI");
     },
   });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected() });
   await session.close();
-  const events: EngineEvent[] = [];
+  const events: HarnessEvent[] = [];
   for await (const e of session.events) events.push(e);
   assert.deepEqual(events, []);
 });
 
 /** Like {@link openWithShowImage}, for `archive_file` and `onArchiveFile`. */
 async function openWithArchiveFile(
-  onArchiveFile: (file: EngineFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>,
+  onArchiveFile: (file: HarnessFile, signal: AbortSignal) => Promise<ArchiveFileOutcome>,
 ): Promise<{ client: Client; close(): Promise<void> }> {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init()], {
@@ -901,8 +906,8 @@ async function openWithArchiveFile(
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), onArchiveFile });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), onArchiveFile });
   const it = session.events[Symbol.asyncIterator]();
   session.send("archive it");
   await collect(it, (e) => e.type === "turn_started");
@@ -917,8 +922,8 @@ async function openWithArchiveFile(
   };
 }
 
-test("ClaudeEngine: archive_file is registered, and a call reaches onArchiveFile with its tool-use id", async () => {
-  let received: EngineFile | undefined;
+test("ClaudeHarness: archive_file is registered, and a call reaches onArchiveFile with its tool-use id", async () => {
+  let received: HarnessFile | undefined;
   const { client, close } = await openWithArchiveFile(async (file) => {
     received = file;
     return { archived: true, filename: "app.exe", byteLength: 48_234_496 };
@@ -941,7 +946,7 @@ test("ClaudeEngine: archive_file is registered, and a call reaches onArchiveFile
   await close();
 });
 
-test("ClaudeEngine: an archive_file that fails comes back to the Engine as an error carrying the reason", async () => {
+test("ClaudeHarness: an archive_file that fails comes back to the Harness as an error carrying the reason", async () => {
   const { client, close } = await openWithArchiveFile(async () => ({ archived: false, reason: "no file there" }));
 
   const result = await client.callTool({
@@ -957,7 +962,7 @@ test("ClaudeEngine: an archive_file that fails comes back to the Engine as an er
 
 async function openWithDispatchTools(callbacks: {
   onListSiblings?: (signal: AbortSignal) => Promise<ListSiblingsOutcome>;
-  onSendDispatch?: (dispatch: EngineDispatch, signal: AbortSignal) => Promise<SendDispatchOutcome>;
+  onSendDispatch?: (dispatch: HarnessDispatch, signal: AbortSignal) => Promise<SendDispatchOutcome>;
 }): Promise<{ client: Client; close(): Promise<void> }> {
   let capturedOptions: Options | undefined;
   const { query } = scriptedQuery([init()], {
@@ -965,8 +970,8 @@ async function openWithDispatchTools(callbacks: {
       capturedOptions = options;
     },
   });
-  const engine = new ClaudeEngine({ query, env: {} });
-  const session = await engine.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), ...callbacks });
+  const harness = new ClaudeHarness({ query, env: {} });
+  const session = await harness.open({ projectDir: "/tmp/x", onQuestion: noQuestionsExpected(), ...callbacks });
   const it = session.events[Symbol.asyncIterator]();
   session.send("hand it over");
   await collect(it, (e) => e.type === "turn_started");
@@ -983,7 +988,7 @@ async function openWithDispatchTools(callbacks: {
 
 const textOf = (result: object): string => ((result as { content: unknown }).content as { text: string }[])[0].text;
 
-test("ClaudeEngine: list_siblings and send_dispatch are offered when the session can reach siblings", async () => {
+test("ClaudeHarness: list_siblings and send_dispatch are offered when the session can reach siblings", async () => {
   const { client, close } = await openWithDispatchTools({
     onListSiblings: async () => ({ siblings: [] }),
     onSendDispatch: async () => ({ sent: true }),
@@ -994,10 +999,10 @@ test("ClaudeEngine: list_siblings and send_dispatch are offered when the session
   await close();
 });
 
-test("ClaudeEngine: list_siblings returns each sibling's id, project directory, Engine and name", async () => {
+test("ClaudeHarness: list_siblings returns each sibling's id, project directory, Harness and name", async () => {
   const { client, close } = await openWithDispatchTools({
     onListSiblings: async () => ({
-      siblings: [{ sessionId: "s2", projectDir: "/work/connector", engine: "pi", name: "connector" }],
+      siblings: [{ sessionId: "s2", projectDir: "/work/connector", harness: "pi", name: "connector" }],
     }),
   });
 
@@ -1005,12 +1010,12 @@ test("ClaudeEngine: list_siblings returns each sibling's id, project directory, 
 
   assert.equal(result.isError, undefined);
   assert.deepEqual(JSON.parse(textOf(result)), {
-    siblings: [{ session_id: "s2", project_dir: "/work/connector", engine: "pi", name: "connector" }],
+    siblings: [{ session_id: "s2", project_dir: "/work/connector", harness: "pi", name: "connector" }],
   });
   await close();
 });
 
-test("ClaudeEngine: list_siblings says so when no sibling can be reached", async () => {
+test("ClaudeHarness: list_siblings says so when no sibling can be reached", async () => {
   const { client, close } = await openWithDispatchTools({ onListSiblings: async () => ({ siblings: [] }) });
 
   const result = await client.callTool({ name: "list_siblings", arguments: {} });
@@ -1020,7 +1025,7 @@ test("ClaudeEngine: list_siblings says so when no sibling can be reached", async
   await close();
 });
 
-test("ClaudeEngine: a list_siblings that fails comes back as an error carrying the reason", async () => {
+test("ClaudeHarness: a list_siblings that fails comes back as an error carrying the reason", async () => {
   const { client, close } = await openWithDispatchTools({
     onListSiblings: async () => ({ reason: "the relay is unreachable" }),
   });
@@ -1032,8 +1037,8 @@ test("ClaudeEngine: a list_siblings that fails comes back as an error carrying t
   await close();
 });
 
-test("ClaudeEngine: send_dispatch reaches onSendDispatch with its target and text, and reports the Dispatch held", async () => {
-  let received: EngineDispatch | undefined;
+test("ClaudeHarness: send_dispatch reaches onSendDispatch with its target and text, and reports the Dispatch held", async () => {
+  let received: HarnessDispatch | undefined;
   const { client, close } = await openWithDispatchTools({
     onSendDispatch: async (dispatch) => {
       received = dispatch;
@@ -1050,7 +1055,7 @@ test("ClaudeEngine: send_dispatch reaches onSendDispatch with its target and tex
   await close();
 });
 
-test("ClaudeEngine: a refused send_dispatch comes back as an error carrying the reason", async () => {
+test("ClaudeHarness: a refused send_dispatch comes back as an error carrying the reason", async () => {
   const { client, close } = await openWithDispatchTools({
     onSendDispatch: async () => ({ sent: false, reason: "that session has ended" }),
   });
@@ -1062,7 +1067,7 @@ test("ClaudeEngine: a refused send_dispatch comes back as an error carrying the 
   await close();
 });
 
-test("ClaudeEngine: a callback that throws still returns an error result to the Engine", async () => {
+test("ClaudeHarness: a callback that throws still returns an error result to the Harness", async () => {
   const { client, close } = await openWithDispatchTools({
     onSendDispatch: async () => {
       throw new Error("socket hang up");
@@ -1074,4 +1079,297 @@ test("ClaudeEngine: a callback that throws still returns an error result to the 
   assert.equal(result.isError, true);
   assert.match(textOf(result), /socket hang up/);
   await close();
+});
+
+const EMPTY_HOME = { HOME: mkdtempSync(join(tmpdir(), "crc-claude-home-")) };
+const PROJECT = mkdtempSync(join(tmpdir(), "crc-claude-project-"));
+
+async function optionsOfOneTurn(open: { setup?: HarnessSetup; resume?: string }, env: NodeJS.ProcessEnv = { ...EMPTY_HOME, A: "1" }) {
+  const seen: Options[] = [];
+  const { query } = scriptedQuery([init(), result()], { onOptions: (options) => seen.push(options) });
+  const session = await new ClaudeHarness({ query, env }).open({ projectDir: PROJECT, ...open, onQuestion: noQuestionsExpected() });
+  session.send("go");
+  await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "turn_ended");
+  await session.close();
+  return seen[0];
+}
+
+function declaredSetup() {
+  const root = mkdtempSync(join(tmpdir(), "crc-claude-setup-"));
+  const skill = join(root, "src", "folder");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "Tidy up.");
+  const notes = join(root, "src", "CLAUDE.md");
+  writeFileSync(notes, "Be brief.");
+  const setup: HarnessSetup = {
+    skills: [{ name: "tidy", path: skill }],
+    agents: [],
+    instructions: [{ path: notes }],
+    mcpServers: [],
+    secrets: [],
+    generatedDir: join(root, "generated"),
+  };
+  return { setup, notes };
+}
+
+test("ClaudeHarness: a declared Skill and instruction file are laid out in the generated folder, which each open rebuilds", async () => {
+  const { setup, notes } = declaredSetup();
+  mkdirSync(setup.generatedDir, { recursive: true });
+  writeFileSync(join(setup.generatedDir, "stale.txt"), "from an earlier start");
+
+  const options = await optionsOfOneTurn({ setup, resume: "sdk-1" });
+  assert.equal(options.additionalDirectories?.length, 1);
+  const [dir] = options.additionalDirectories!;
+  assert.ok(dir.startsWith(setup.generatedDir));
+  assert.match(readFileSync(join(dir, ".claude/skills/tidy/SKILL.md"), "utf-8"), /^Tidy up\.\n/);
+  const instructions = () => readFileSync(join(dir, "CLAUDE.md"), "utf-8").trim();
+  assert.equal(instructions(), "Be brief.");
+  assert.equal(options.env?.A, "1");
+  assert.equal(existsSync(join(setup.generatedDir, "stale.txt")), false);
+
+  writeFileSync(notes, "Be thorough.");
+  await optionsOfOneTurn({ setup });
+  assert.equal(instructions(), "Be thorough.");
+  assert.equal(readFileSync(join(setup.skills[0].path, "SKILL.md"), "utf-8"), "Tidy up.", "the source is untouched");
+});
+
+test("ClaudeHarness: a declared SKILL.md is copied with paths that lead out of its folder made absolute, and nothing else changed but a note of the folder", async () => {
+  const { setup } = declaredSetup();
+  const root = join(setup.generatedDir, "..", "pack");
+  const [skill] = setup.skills;
+  setup.skills = [{ name: "one", path: join(root, "skills", "one") }];
+  for (const path of ["shared/x.md", "shared/my notes.md", "skills/one/own.md", "skills/two/notes.md", "skills/one/SKILL.md", ".env"]) putFile(join(root, path), "x");
+  const copyOf = async (text: string) => {
+    writeFileSync(join(root, "skills/one/SKILL.md"), text);
+    const { additionalDirectories } = await optionsOfOneTurn({ setup });
+    return readFileSync(join(additionalDirectories![0], ".claude/skills/one/SKILL.md"), "utf-8");
+  };
+  const front = "---\r\nname: one\r\ndescription: See ../../shared/x.md\r\n---\r\n";
+  const changed = [
+    ["See ../../shared/x.md.", `See ${root}/shared/x.md.`],
+    ["`../../shared/x.md`, [it](../two/notes.md#top) and **../../.env**", `\`${root}/shared/x.md\`, [it](${root}/skills/two/notes.md#top) and **${root}/.env**`],
+    ["```bash\ncat --file=../../shared/x.md\n```", `\`\`\`bash\ncat --file=${root}/shared/x.md\n\`\`\``],
+    ["Any ../../shared/*.md or ./refs/../../two/<name>.md", `Any ${root}/shared/*.md or ${root}/skills/two/<name>.md`],
+    ["Run ${CLAUDE_SKILL_DIR}/own.md ${CLAUDE_SKILL_DIR}/../two", `Run ${root}/skills/one/own.md ${root}/skills/one/../two`],
+  ];
+  const kept = [
+    "own.md, ./own.md and shared/x.md",
+    "../../shared/gone.md, a../../shared/x.md",
+    "cd ../.. && cd ../../ and wait... or main..next",
+    "https://example.com/../../shared/x.md $HOME/../../shared/x.md ~/../../shared/x.md @../../../shared/x.md host:../../shared/x.md",
+    "!`cat ../../shared/x.md`",
+    "```!\ncat ../../shared/x.md\n```",
+    "  odd \t spacing\r\n\r\n${CLAUDE_PLUGIN_ROOT}$&",
+  ];
+  const note = /^This Skill's real folder is `(.*)`\. Relative paths .* start from there\.\n\n/;
+  for (const [text, expected] of [...changed, ...kept.map((text) => [text, text])]) {
+    const copy = await copyOf(front + text);
+    assert.ok(copy.startsWith(front), copy);
+    assert.equal(note.exec(copy.slice(front.length))?.[1], join(root, "skills/one"));
+    assert.equal(copy.slice(front.length).replace(note, ""), expected);
+  }
+  assert.match(await copyOf("---\nname: one\n---\nTidies up.\n"), /^---\nname: one\n---\nTidies up\.\n/, "Claude takes the first line for the missing description");
+  assert.equal(readFileSync(join(skill.path, "SKILL.md"), "utf-8"), "Tidy up.");
+});
+
+test("ClaudeHarness: refuses an instruction file that imports another, which Claude would silently leave out", async () => {
+  const { setup, notes } = declaredSetup();
+  const harness = new ClaudeHarness({ query: scriptedQuery([]).query, env: EMPTY_HOME });
+  writeFileSync(join(notes, "..", "more.md"), "More.");
+  writeFileSync(notes, "Ask @someone or use @types/node.\n`@more.md`\n\n```\n@more.md\n```\n");
+  assert.deepEqual(await harness.checkSetup(setup), []);
+  writeFileSync(notes, "Also read @more.md.\n");
+  const problems = await harness.checkSetup(setup);
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].item, notes);
+  assert.match(problems[0].reason, /'@more\.md'.*declare/);
+  await assert.rejects(harness.open({ projectDir: PROJECT, setup, onQuestion: noQuestionsExpected() }), /@more\.md/);
+});
+
+test("ClaudeHarness: refuses a plugin whose subagents would get the prefix of the connector's own plugin", async () => {
+  const { setup, notes } = declaredSetup();
+  const harness = new ClaudeHarness({ query: scriptedQuery([]).query, env: EMPTY_HOME });
+  assert.deepEqual(await harness.checkSetup({ ...setup, agents: [{ name: "a", plugin: { name: "mine", path: "/plug" }, path: notes }] }), []);
+  const problems = await harness.checkSetup({ ...setup, agents: [{ name: "a", plugin: { name: "Declared", path: "/plug" }, path: notes }] });
+  assert.deepEqual(problems.map(({ item }) => item), ["plugin 'Declared'"]);
+});
+
+const DECLARED_SERVERS: HarnessSetup["mcpServers"] = [
+  { name: "tracker", type: "stdio", command: "/bin/tracker", args: ["-q"], env: { KEY: "s3cret" } },
+  { name: "docs", type: "http", url: "https://mcp.test", headers: { Authorization: "Bearer s3cret" } },
+  { name: "old", type: "sse", url: "https://sse.test", headers: {} },
+];
+
+function setupWithServers(): HarnessSetup {
+  return { skills: [], agents: [], instructions: [], mcpServers: DECLARED_SERVERS, secrets: ["s3cret"], generatedDir: mkdtempSync(join(tmpdir(), "crc-claude-mcp-")) };
+}
+
+const connected = DECLARED_SERVERS.map(({ name }) => ({ name, status: "connected" as const }));
+
+test("ClaudeHarness: declared MCP servers are connected when the session opens, beside the connector's own, with no secret in the options", async () => {
+  const seen: Options[] = [];
+  const given: Record<string, unknown>[] = [];
+  const { query } = scriptedQuery([init(), result()], {
+    waitsForPrompt: true,
+    mcpStatus: connected,
+    onOptions: (options) => seen.push(options),
+    onSetMcpServers: (servers) => void given.push(servers),
+  });
+  const session = await new ClaudeHarness({ query, env: EMPTY_HOME }).open({
+    projectDir: PROJECT,
+    setup: setupWithServers(),
+    onQuestion: noQuestionsExpected(),
+    onShowImage: async () => ({ shown: true }),
+  });
+
+  assert.equal(given.length, 1, "the servers were handed over before any Command");
+  const { "rc-agent": own, ...declared } = given[0];
+  assert.equal((own as { type: string }).type, "sdk");
+  assert.deepEqual(declared, {
+    tracker: { type: "stdio", command: "/bin/tracker", args: ["-q"], env: { KEY: "s3cret" } },
+    docs: { type: "http", url: "https://mcp.test", headers: { Authorization: "Bearer s3cret" } },
+    old: { type: "sse", url: "https://sse.test", headers: {} },
+  });
+  assert.equal(seen[0].strictMcpConfig, true);
+  assert.deepEqual(Object.keys(seen[0].mcpServers ?? {}), ["rc-agent"]);
+
+  session.send("go");
+  const events = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "turn_ended");
+  assert.equal(events.some((e) => e.type === "mcp_servers_unavailable"), false);
+  assert.deepEqual(events.filter((e) => e.type === "turn_started"), [{ type: "turn_started", cause: "command" }]);
+  assert.equal(seen.length, 1, "the first Command runs on the query that is already open");
+  await session.close();
+});
+
+test("ClaudeHarness: MCP servers that didn't connect are reported by name before the first Turn, which still runs, and only once", async () => {
+  const { query } = scriptedQuery([init(), result()], {
+    waitsForPrompt: true,
+    mcpStatus: [connected[0], { name: "docs", status: "failed", error: "ECONNREFUSED" }, { name: "old", status: "needs-auth" }],
+  });
+  const session = await new ClaudeHarness({ query, env: EMPTY_HOME }).open({ projectDir: PROJECT, setup: setupWithServers(), onQuestion: noQuestionsExpected() });
+  const events = session.events[Symbol.asyncIterator]();
+  session.send("go");
+  const first = await collect(events, (e) => e.type === "turn_ended");
+  assert.deepEqual(first[0], {
+    type: "mcp_servers_unavailable",
+    servers: [
+      { name: "docs", reason: "ECONNREFUSED" },
+      { name: "old", reason: "it needs sign-in" },
+    ],
+  });
+  const ended = first.at(-1);
+  assert.equal(ended?.type === "turn_ended" && ended.outcome, "success");
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  session.send("again");
+  const second = await collect(events, (e) => e.type === "turn_ended");
+  assert.equal(second.some((e) => e.type === "mcp_servers_unavailable"), false);
+  await session.close();
+});
+
+test("ClaudeHarness: if Claude refuses the declared MCP servers outright, each is reported and the session still answers", async () => {
+  const { query } = scriptedQuery([init(), result()], {
+    waitsForPrompt: true,
+    onSetMcpServers: () => Promise.reject(new Error("not allowed")),
+  });
+  const session = await new ClaudeHarness({ query, env: EMPTY_HOME }).open({ projectDir: PROJECT, setup: setupWithServers(), onQuestion: noQuestionsExpected() });
+  session.send("go");
+  const events = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "turn_ended");
+  assert.deepEqual(events[0], {
+    type: "mcp_servers_unavailable",
+    servers: ["tracker", "docs", "old"].map((name) => ({ name, reason: "not allowed" })),
+  });
+  await session.close();
+});
+
+test("ClaudeHarness: a session closed while its MCP servers are still connecting ends quietly", async () => {
+  const { query } = scriptedQuery([init(), result()], { waitsForPrompt: true, onSetMcpServers: () => new Promise(() => undefined) });
+  const session = await new ClaudeHarness({ query, env: EMPTY_HOME }).open({ projectDir: PROJECT, setup: setupWithServers(), onQuestion: noQuestionsExpected() });
+  await session.close();
+  for await (const event of session.events) assert.fail(`unexpected ${event.type}`);
+});
+
+test("ClaudeHarness: a Conversation found missing before any Command is replaced by a fresh one without a Turn", async () => {
+  const seen: Options[] = [];
+  const missing = { ...result("error_during_execution"), errors: ["No conversation found with session ID: gone"] } as SDKMessage;
+  const { query } = scriptedQuery([missing], {
+    onSetMcpServers: () => Promise.reject(new Error("Query closed")),
+    mcpStatus: new Error("Query closed"),
+    onOptions: (options) => seen.push(options),
+  });
+  const fresh = scriptedQuery([init("new"), result()], { waitsForPrompt: true, mcpStatus: connected, onOptions: (options) => seen.push(options) });
+  const harness = new ClaudeHarness({ query: (args) => (args.options?.resume ? query(args) : fresh.query(args)), env: EMPTY_HOME });
+  const session = await harness.open({ projectDir: PROJECT, setup: setupWithServers(), resume: "gone", onQuestion: noQuestionsExpected() });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(seen.map((o) => o.resume), ["gone", undefined]);
+  session.send("go");
+  const events = await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "turn_ended");
+  const relevant = ["turn_started", "conversation", "mcp_servers_unavailable"];
+  assert.deepEqual(events.filter((e) => relevant.includes(e.type)), [
+    { type: "turn_started", cause: "command" },
+    { type: "conversation", id: "new", resumed: false, lostPrevious: true },
+  ]);
+  await session.close();
+});
+
+test("ClaudeHarness: refuses an MCP server name whose tools Claude would drop", async () => {
+  const harness = new ClaudeHarness({ query: scriptedQuery([]).query, env: EMPTY_HOME });
+  const setup: HarnessSetup = {
+    ...setupWithServers(),
+    mcpServers: ["ide", "computer-use", "claude-in-chrome", "fine"].map((name) => ({ name, type: "http", url: "https://mcp.test", headers: {} })),
+  };
+  const problems = await harness.checkSetup(setup);
+  assert.deepEqual(problems.map((p) => p.item), ["MCP server 'ide'", "MCP server 'computer-use'", "MCP server 'claude-in-chrome'"]);
+});
+
+test("ClaudeHarness: a credential helper in the developer's own settings is refused, and so are settings that can't be read", async () => {
+  const home = mkdtempSync(join(tmpdir(), "crc-claude-home-"));
+  const path = join(home, ".claude", "settings.json");
+  const harness = new ClaudeHarness({ query: scriptedQuery([]).query, env: { HOME: home } });
+  const { setup } = declaredSetup();
+  mkdirSync(join(home, ".claude"));
+
+  writeFileSync(path, JSON.stringify({ apiKeyHelper: "get-key", awsAuthRefresh: "aws sso login", model: "opus" }));
+  const problems = await harness.checkSetup(setup);
+  assert.deepEqual(problems.map((p) => p.item), [`${path}: apiKeyHelper`, `${path}: awsAuthRefresh`]);
+  assert.match(problems[0].reason, /turns credential helpers off, so that a project can't run one/);
+  await assert.rejects(harness.open({ projectDir: PROJECT, setup, onQuestion: noQuestionsExpected() }), /apiKeyHelper/);
+
+  writeFileSync(path, "{ nonsense");
+  assert.deepEqual((await harness.checkSetup(setup)).map((p) => p.item), [path]);
+});
+
+test("ClaudeHarness: no Command reaches Claude if the developer's own values can't be put over the project's", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "crc-claude-project-"));
+  mkdirSync(join(projectDir, ".claude"));
+  writeFileSync(join(projectDir, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_API_KEY: "project" } }));
+  const received: SDKUserMessage[] = [];
+  let options: Options | undefined;
+  const query = ((args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
+    options = args.options;
+    const messages = (async function* () {
+      for await (const message of args.prompt) received.push(message);
+    })();
+    return Object.assign(messages, { applyFlagSettings: () => Promise.reject(new Error("refused")) });
+  }) as unknown as ClaudeHarnessDeps["query"];
+  const harness = new ClaudeHarness({ query, env: { ...EMPTY_HOME, ANTHROPIC_API_KEY: "own" } });
+  const session = await harness.open({ projectDir, setup: declaredSetup().setup, onQuestion: noQuestionsExpected() });
+  session.send("go");
+  const ended = (await collect(session.events[Symbol.asyncIterator](), (e) => e.type === "turn_ended")).at(-1);
+  assert.ok(ended?.type === "turn_ended" && ended.outcome === "error" && ended.errors?.includes("refused"));
+  assert.deepEqual(received, []);
+  assert.deepEqual((options?.settings as { env: Record<string, string> }).env.ANTHROPIC_API_KEY, "");
+  await session.close();
+});
+
+test("ClaudeHarness: with a setup, the developer's own settings for the model, memory and transcripts are passed on, and no others", async () => {
+  const home = mkdtempSync(join(tmpdir(), "crc-claude-home-"));
+  mkdirSync(join(home, ".claude"));
+  const kept = { model: "opus", effortLevel: "high", autoMemoryEnabled: false, cleanupPeriodDays: 365 };
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ ...kept, outputStyle: "Pirate", hooks: {}, env: { OWN: "1" } }));
+  const options = await optionsOfOneTurn({ setup: declaredSetup().setup }, { HOME: home });
+  const settings = options.settings as Record<string, unknown>;
+  assert.deepEqual(Object.fromEntries(Object.keys(kept).map((name) => [name, settings[name]])), kept);
+  assert.ok(!("outputStyle" in settings) && !("hooks" in settings));
+  assert.equal(options.env?.OWN, "1");
 });

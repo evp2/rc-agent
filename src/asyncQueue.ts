@@ -1,7 +1,7 @@
 /**
  * Minimal pull-based async queue: a value pushed before anyone is waiting is
  * buffered; a `next()` call arriving before any value exists parks until one
- * is pushed. Backs each Engine session's event stream, and the Claude
+ * is pushed. Backs each Harness session's event stream, and the Claude
  * adapter's streaming input (each query's prompt).
  */
 export class AsyncQueue<T> implements AsyncIterable<T> {

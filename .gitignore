@@ -9,4 +9,4 @@ config.json
 # (inference profile ARNs, personal checkouts) that don't belong in the repo.
 examples/
 docs/*
-!docs/engine-contract.md
+!docs/harness-contract.md

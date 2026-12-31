@@ -9,7 +9,7 @@
  * version pin in package.json fails here instead of on a developer's phone.
  *
  * They cost nothing to run. Both probes below stop before the model is ever
- * invoked, using the two techniques src/engine/claude/skills.ts already relies on.
+ * invoked, using the two techniques src/harness/claude/skills.ts already relies on.
  *
  * Not part of `npm test`, which stays offline. Run with `npm run test:contract`.
  */
@@ -21,13 +21,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { PERMISSION_MODE } from "../../src/config";
-import { buildProviderEnv } from "../../src/engine/claude/providerEnv";
-import { query } from "../../src/engine/claude/sdk";
-import { probeSkills } from "../../src/engine/claude/skills";
+import { buildProviderEnv } from "../../src/harness/claude/providerEnv";
+import { query } from "../../src/harness/claude/sdk";
 
 const execFileAsync = promisify(execFile);
 
-/** The repo root -- a working directory with real project-scoped skills installed. */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 /**
@@ -52,8 +50,6 @@ async function credentialsAvailable(): Promise<boolean> {
     return false;
   }
 }
-
-const SCOPE_SUFFIX = / \((?:project|user)\)$/;
 
 /**
  * The system:init message, read straight off the stream rather than through
@@ -89,38 +85,6 @@ async function readInitMessage(cwd: string): Promise<Record<string, unknown>> {
     }
   }
 }
-
-test("the skills menu survives whatever the SDK now reports", async (t) => {
-  if (!(await credentialsAvailable())) {
-    t.skip("no authenticated `claude` CLI -- run `claude login` to exercise the SDK contract");
-    return;
-  }
-
-  const { skills } = await probeSkills(query, REPO_ROOT, buildProviderEnv({ type: "anthropic" }));
-
-  const names = new Set(skills.map((s) => s.name));
-
-  // Asserting the menu is merely non-empty would prove nothing: selectSkills()
-  // fails OPEN, so when the scope filter stops discriminating it returns every
-  // model-driven command instead of none. Verified empirically -- probing a
-  // directory with no project skills still yields 15, all of them bundled.
-  //
-  // The discriminating signal is therefore *which* skills come back. Run from
-  // the repo root the menu must carry this repo's own project-scoped skills
-  // and must not carry the ones bundled with Claude Code.
-  assert.ok(names.has("ask-matt"), "a project-scoped skill vanished from the phone menu");
-  assert.ok(
-    !names.has("dataviz"),
-    "a bundled skill reached the phone menu -- the scope filter stopped discriminating",
-  );
-
-  // The scope suffix is how selectSkills() tells an installed skill from one of
-  // the ~15 bundled with Claude Code, and it strips the suffix on the way out.
-  // A leak here means the suffix moved and the filter silently stopped
-  // discriminating.
-  const leaked = skills.filter((s) => SCOPE_SUFFIX.test(s.description));
-  assert.deepEqual(leaked, [], "the scope suffix leaked into the phone menu");
-});
 
 test("system:init still carries the skills[] the connector reads", async (t) => {
   if (!(await credentialsAvailable())) {
