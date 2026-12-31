@@ -37,7 +37,7 @@ sign in to the Copilot CLI instead (see [Copilot provider](#copilot) below).
 **3. A running relay**
 
 The connector needs a Connector credential minted for it by an operator of a
-deployed `claude-remote-control` relay stack (see the relay's README for how a
+deployed agent relay (see the relay's README for how a
 credential is minted and revoked). At startup it asks `https://claude-rc.netlify.app/api`
 where the relay is. To skip that lookup, or to use a relay that endpoint does not
 know about (a local one, say), set `relayBaseUrl` in the config; to ask a different
